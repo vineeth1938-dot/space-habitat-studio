@@ -1,3 +1,5 @@
+> Current repository presentation: `main` was already public and deployed when this maintenance began on 2026-12-12. Earlier private-visibility statements below record the controlled publication history/intent; they do not describe current visibility. This maintenance changes documentation and repository tooling only and does not change visibility or the published application.
+
 # Publication provenance
 
 ## Stage 1 — foundation
