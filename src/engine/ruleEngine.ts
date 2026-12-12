@@ -11,6 +11,7 @@ import {
   ZoneNode,
 } from '../types/habitat';
 import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
+import { getMaterialAcousticBonusDb } from '../data/materialCatalog';
 import {
   computeHullMetrics,
   getDistance3D,
@@ -430,13 +431,15 @@ export function evaluateHabitat(
   const sleepZones = zones.filter((z) => getZoneEffectiveCatalog(z).isQuietZone);
   const noisyZones = zones.filter((z) => getZoneEffectiveCatalog(z).noiseEmitDba >= 60);
 
+  const acousticMatBonus = getMaterialAcousticBonusDb(mission.materials);
   let acousticViolationCount = 0;
   for (const src of noisyZones) {
     const srcDba = getZoneEffectiveCatalog(src).noiseEmitDba;
     for (const tgt of sleepZones) {
       const dist = getDistance3D(src, tgt, deckHeight);
       const dEff = Math.max(0.8, dist + 0.5);
-      const bulkheadAtten = src.deck !== tgt.deck ? 14 : dist >= 0.75 ? 8 : 3;
+      const bulkheadAtten =
+        (src.deck !== tgt.deck ? 14 : dist >= 0.75 ? 8 : 3) + acousticMatBonus;
       const receivedDba = Number((srcDba - 20 * Math.log10(dEff) - bulkheadAtten).toFixed(1));
       const violates = receivedDba > SLEEP_NOISE_LIMIT_DBA;
 
@@ -1013,6 +1016,7 @@ export function evaluateHabitat(
       ? { conceptualLayoutNotice: hullMetrics.conceptualLayoutNotice }
       : {}),
     resources,
+    costBreakdown: hullMetrics.costBreakdown,
     violations,
     criticalCount,
     warningCount,

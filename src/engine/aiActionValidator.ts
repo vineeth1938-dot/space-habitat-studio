@@ -133,16 +133,17 @@ export function verifyAiHardConstraints(
     beforeMission.durationDays === afterMission.durationDays &&
     beforeMission.gravity === afterMission.gravity &&
     JSON.stringify(beforeMission.hull) === JSON.stringify(afterMission.hull) &&
-    JSON.stringify(beforeMission.resources ?? null) === JSON.stringify(afterMission.resources ?? null);
+    JSON.stringify(beforeMission.resources ?? null) === JSON.stringify(afterMission.resources ?? null) &&
+    JSON.stringify(beforeMission.materials ?? null) === JSON.stringify(afterMission.materials ?? null);
   checks.push({
     name: 'Fixed Mission & Hull Invariance',
     passed: missionPreserved,
     detail: missionPreserved
-      ? 'Crew size, mission duration, gravity, inventories/resources, and outer hull remained unmodified.'
-      : 'Rejected attempt to alter fixed mission requirements, inventories, or outer hull.',
+      ? 'Crew size, mission duration, gravity, inventories/resources, materials, and outer hull remained unmodified.'
+      : 'Rejected attempt to alter fixed mission requirements, inventories, materials, or outer hull.',
   });
   if (!missionPreserved) {
-    failureReasons.push('Optimization cannot modify fixed crew size, duration, resources, or hull boundary.');
+    failureReasons.push('Optimization cannot modify fixed crew size, duration, resources, materials, or hull boundary.');
   }
 
   // 2. Valid hull geometry & full-footprint containment (all zones inside usable polygon & valid decks)

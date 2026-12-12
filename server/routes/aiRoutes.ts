@@ -119,6 +119,32 @@ const MissionInputSchema = z.object({
       .optional(),
   }),
   resources: MissionResourcesInputSchema.optional(),
+  materials: z
+    .object({
+      hullMaterial: z.enum([
+        'al_li_2195',
+        'kevlar_vectran',
+        'cfrp_composite',
+        'ti_6al_4v',
+        'sintered_regolith',
+      ]),
+      interiorMaterial: z.enum(['al_isogrid', 'nomex_honeycomb', 'acoustic_aerogel']),
+      shieldingMaterial: z.enum([
+        'hdpe_polyethylene',
+        'water_wall_bladders',
+        'borated_pe_composite',
+        'regolith_berm',
+      ]),
+      launchProvider: z.enum([
+        'super_heavy_reusable',
+        'commercial_heavy',
+        'heritage_expendable',
+        'custom',
+      ]),
+      customLaunchCostPerKgUsd: z.number().finite().min(100).max(200000).optional(),
+      targetBudgetM: z.number().finite().min(1).max(100000).optional(),
+    })
+    .optional(),
 });
 
 const ZoneInputSchema = z

@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Coins,
   Download,
   PanelLeftClose,
   PanelLeftOpen,
@@ -12,6 +13,12 @@ import {
   X,
 } from 'lucide-react';
 import { HABITAT_PRESETS } from '../data/presets';
+import {
+  getCompatibleHullMaterials,
+  getCompatibleShieldingMaterials,
+  INTERIOR_MATERIALS,
+  LAUNCH_PROVIDERS,
+} from '../data/materialCatalog';
 import { getZoneEffectiveCatalog, ZONE_TYPES_LIST } from '../data/zoneCatalog';
 import { getHullBounds, getResolvedFootprint } from '../engine/hullMath';
 import { GEOMETRY_LIMITS } from '../engine/polygonGeometry';
@@ -21,8 +28,12 @@ import {
   FootprintPresetId,
   GravityRegime,
   HullGeometry,
+  HullMaterialId,
   HullType,
+  InteriorMaterialId,
+  LaunchProviderId,
   Point2D,
+  ShieldingMaterialId,
   ZoneCatalogEntry,
   ZoneType,
 } from '../types/habitat';
@@ -77,6 +88,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     addZone,
     addCustomTemplateZone,
     setCustomModalOpen,
+    setBudgetModalOpen,
+    updateMaterials,
     clearAllZones,
     setMobileDrawer,
     exportWorkspaceJson,
@@ -1064,6 +1077,111 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Materials & Parametric Program Cost */}
+            <div className="p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1">
+                  <Coins className="w-3.5 h-3.5 text-emerald-700" />
+                  Materials &amp; Launch
+                </span>
+                <span className="font-mono-telemetry text-[10.5px] font-bold text-emerald-800">
+                  ${report.costBreakdown.totalProgramCostM}M
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-[10.5px]">
+                <div>
+                  <label htmlFor="mat-hull-select" className="block text-[10px] text-[var(--text-muted)]">
+                    Hull Material
+                  </label>
+                  <select
+                    id="mat-hull-select"
+                    value={mission.materials?.hullMaterial ?? 'al_li_2195'}
+                    onChange={(e) =>
+                      updateMaterials({ hullMaterial: e.target.value as HullMaterialId })
+                    }
+                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
+                  >
+                    {getCompatibleHullMaterials(mission.gravity).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.shortName} ({m.radiationBaseGcm2} g/cm²)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="mat-int-select" className="block text-[10px] text-[var(--text-muted)]">
+                    Interior &amp; Acoustic Panels
+                  </label>
+                  <select
+                    id="mat-int-select"
+                    value={mission.materials?.interiorMaterial ?? 'nomex_honeycomb'}
+                    onChange={(e) =>
+                      updateMaterials({ interiorMaterial: e.target.value as InteriorMaterialId })
+                    }
+                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
+                  >
+                    {Object.values(INTERIOR_MATERIALS).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.shortName} (+{m.acousticBonusDb} dB)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="mat-shield-select" className="block text-[10px] text-[var(--text-muted)]">
+                    Radiation Shielding
+                  </label>
+                  <select
+                    id="mat-shield-select"
+                    value={mission.materials?.shieldingMaterial ?? 'hdpe_polyethylene'}
+                    onChange={(e) =>
+                      updateMaterials({ shieldingMaterial: e.target.value as ShieldingMaterialId })
+                    }
+                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
+                  >
+                    {getCompatibleShieldingMaterials(mission.gravity).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.shortName} (+{m.extraGcm2} g/cm²)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="mat-launch-select" className="block text-[10px] text-[var(--text-muted)]">
+                    Launch Provider
+                  </label>
+                  <select
+                    id="mat-launch-select"
+                    value={mission.materials?.launchProvider ?? 'heritage_expendable'}
+                    onChange={(e) =>
+                      updateMaterials({ launchProvider: e.target.value as LaunchProviderId })
+                    }
+                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
+                  >
+                    {Object.values(LAUNCH_PROVIDERS).map((lp) => (
+                      <option key={lp.id} value={lp.id}>
+                        {lp.shortName} ($
+                        {lp.costPerKgByGravity[mission.gravity].toLocaleString()}/kg)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setBudgetModalOpen(true)}
+                className="w-full py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Coins className="w-3 h-3" />
+                Open Budget Builder
+              </button>
             </div>
 
             {/* Area, Volume & Documented Geometry Limits */}

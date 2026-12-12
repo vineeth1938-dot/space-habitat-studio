@@ -61,5 +61,7 @@ This `main` publication snapshot completes the sanitized release lineage on top 
 - `1924398896e88bfc8b977f694e4c0fd516600873` (2026-12-12) — PEFT LoRA-to-GGUF v3 CUDA 13 local evaluation and A/B benchmarks (`evalModels.ts`).
 - `03a28df5a019da8e54d572c66c9b46598daa8911` (2026-12-12) — editable habitat measurements and custom planar footprints (`clipper2-ts`, concave outlines, exclusion holes, non-destructive previews, 3D extrusions), deterministic Mission Resources & Endurance (`NTRS 20160005782` Table 1 baseline, electrolysis stoichiometry, power/outage/resupply accounting), hard-constraint AI reliability gates, and NASA/ISRO traceability.
 
+- `85484779978f35570c9a15cafee6406e44748825` (2026-12-12) — Budget & Materials Full-Habitat Synthesizer (`Budget Build` modal), parametric hull/interior/shielding/launch material catalogs, itemized BOM cost & mass breakdowns (without consumables double-counting), radiation/acoustic material couplings, and budget-infeasibility guardrails.
+
 Original development commits, model checkpoints, and recovery backups remain preserved privately offline; original private-history objects are not ancestors of this sanitized publication branch. Sanitization replaces personal home directories with portable paths, removes referral tokens and account user-ID fields, excludes `.env`, model weights, and build caches, and keeps repository visibility private.
 

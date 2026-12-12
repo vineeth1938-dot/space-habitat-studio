@@ -99,11 +99,12 @@ export function createOpenLoopBaselineResources(
 
 export function createRegenerativeStudyResources(
   crewSize: number,
-  durationDays: number
+  durationDays: number,
+  options?: { reserveDays?: number }
 ): MissionResourcesConfig {
   const safeCrew = Math.max(1, Math.round(crewSize));
   const safeDays = Math.max(1, Math.round(durationDays));
-  const reserveDays = 5;
+  const reserveDays = Math.max(0, options?.reserveDays ?? 5);
   const hygieneRate = NTRS_TABLE1_MINIMAL_HYGIENE_FLUSH_KG_CM_D;
 
   const dailyO2 = safeCrew * NTRS_20160005782_TABLE1_RATES.o2KgPerCmDay;
@@ -127,11 +128,11 @@ export function createRegenerativeStudyResources(
     co2KgPerCmDay: NTRS_20160005782_TABLE1_RATES.co2KgPerCmDay,
     // Store reserve O2 for 5 days + small startup cushion
     storedOxygenKg: roundKg(dailyO2 * (reserveDays + 2)),
-    // Store net potable water makeup + electrolysis water + reserve
+    // Store net potable water makeup + electrolysis water + reserve (+0.5 kg ullage margin)
     storedPotableWaterKg: roundKg(
-      (netDailyWater + electrolysisWaterPerDay) * safeDays + dailyWater * reserveDays
+      (netDailyWater + electrolysisWaterPerDay) * safeDays + dailyWater * reserveDays + 0.5
     ),
-    storedDryFoodKg: roundKg(dailyFood * (safeDays + reserveDays)),
+    storedDryFoodKg: roundKg(dailyFood * (safeDays + reserveDays) + 0.25),
     o2GenerationCapacityKgPerDay: roundKg(dailyO2 * 1.15),
     o2GenerationAvailability: 0.95,
     o2GenerationPowerKwPerKgDay: DEFAULT_O2_GEN_POWER_KW_PER_KG_DAY,

@@ -9,6 +9,7 @@ import { CompareView } from './components/CompareView';
 import { SolarStormView } from './components/SolarStormView';
 import { JudgeTourBanner } from './components/JudgeTourBanner';
 import { AuditReportModal } from './components/AuditReportModal';
+import { BudgetBuilderModal } from './components/BudgetBuilderModal';
 import { CustomModuleModal } from './components/CustomModuleModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useHabitatStore } from './store/habitatStore';
@@ -45,7 +46,9 @@ export const App: React.FC = () => {
 
       const state = useHabitatStore.getState();
       if (e.key === 'Escape') {
-        if (state.auditModalOpen) {
+        if (state.budgetModalOpen) {
+          state.setBudgetModalOpen(false);
+        } else if (state.auditModalOpen) {
           state.setAuditModalOpen(false);
         } else if (state.mobileDrawer !== 'none') {
           state.setMobileDrawer('none');
@@ -223,6 +226,7 @@ export const App: React.FC = () => {
 
         <AuditReportModal />
         <CustomModuleModal />
+        <BudgetBuilderModal />
       </div>
     </ErrorBoundary>
   );

@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Download, FileCode2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
 import { NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
+import {
+  HULL_MATERIALS,
+  INTERIOR_MATERIALS,
+  SHIELDING_MATERIALS,
+} from '../data/materialCatalog';
 import { useHabitatStore } from '../store/habitatStore';
 import {
   buildAuditJsonPayload,
@@ -118,15 +123,70 @@ export const AuditReportModal: React.FC = () => {
             </div>
 
             <div className="p-3">
-              <div className="text-[10px] uppercase text-[var(--text-muted)]">Mass &amp; Launch</div>
+              <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                {report.costBreakdown.configured ? 'Program Cost' : 'Mass & Launch'}
+              </div>
               <div className="text-lg font-bold font-mono-telemetry text-emerald-700 mt-0.5">
-                ${report.estimatedLaunchCostM}M
+                $
+                {report.costBreakdown.configured
+                  ? report.costBreakdown.totalProgramCostM
+                  : report.estimatedLaunchCostM}
+                M
               </div>
               <div className="text-[10px] font-mono-telemetry text-[var(--text-secondary)]">
-                {(report.estimatedMassKg / 1000).toFixed(1)} t total wet+dry
+                {report.costBreakdown.configured
+                  ? `${(report.estimatedMassKg / 1000).toFixed(1)} t • Launch $${report.costBreakdown.launchCostM}M`
+                  : `${(report.estimatedMassKg / 1000).toFixed(1)} t total wet+dry`}
               </div>
             </div>
           </div>
+
+          {/* Materials & Parametric BOM (when configured) */}
+          {report.costBreakdown.configured && (
+            <div className="border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-white">
+              <div className="px-3.5 py-2 bg-[var(--surface-elevated)]/70 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Materials &amp; Parametric BOM
+                </span>
+                <span className="text-[10.5px] font-mono-telemetry text-[var(--text-secondary)]">
+                  Launched {report.costBreakdown.totalLaunchedMassKg.toLocaleString()} kg / Dry+Wet{' '}
+                  {report.costBreakdown.totalDryAndWetMassKg.toLocaleString()} kg
+                </span>
+              </div>
+              {mission.materials && (
+                <div className="px-3.5 py-1.5 bg-slate-50/70 border-b border-[var(--border-subtle)] flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
+                  <span>
+                    Shell: <strong className="text-[var(--text-primary)]">{HULL_MATERIALS[mission.materials.hullMaterial]?.shortName}</strong>
+                  </span>
+                  <span>
+                    Interior: <strong className="text-[var(--text-primary)]">{INTERIOR_MATERIALS[mission.materials.interiorMaterial]?.shortName}</strong>
+                  </span>
+                  <span>
+                    Shielding: <strong className="text-[var(--text-primary)]">{SHIELDING_MATERIALS[mission.materials.shieldingMaterial]?.shortName}</strong>
+                  </span>
+                </div>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 p-3 text-[11px]">
+                {report.costBreakdown.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/35"
+                  >
+                    <div className="text-[10px] text-[var(--text-muted)] truncate">{item.label}</div>
+                    <div className="font-mono-telemetry font-bold text-[var(--text-primary)]">
+                      ${item.costM.toFixed(1)}M{' '}
+                      <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                        ({item.sharePct.toFixed(1)}%)
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="px-3.5 py-1.5 bg-slate-50 border-t border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
+                {report.costBreakdown.basisNotice}
+              </div>
+            </div>
+          )}
 
           {/* Heritage Rule Matrix */}
           <div className="border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-white">

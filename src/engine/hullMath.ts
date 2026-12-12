@@ -1,12 +1,27 @@
 import {
+  BomLineItem,
   CustomZoneSpec,
   FootprintPresetId,
+  HabitatCostBreakdown,
+  HabitatMaterialsConfig,
   HullChangePreview,
   HullGeometry,
+  HullMaterialId,
+  InteriorMaterialId,
+  LaunchProviderId,
   MissionConfig,
   Point2D,
+  ShieldingMaterialId,
   ZoneNode,
 } from '../types/habitat';
+import {
+  COST_BASIS_DISCLAIMER,
+  getLaunchCostPerKg,
+  HULL_MATERIALS,
+  INTERIOR_MATERIALS,
+  LAUNCH_PROVIDERS,
+  SHIELDING_MATERIALS,
+} from '../data/materialCatalog';
 import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import {
   findInteriorAnchor,
@@ -202,6 +217,55 @@ export function sanitizeMissionConfig(mission: MissionConfig): MissionConfig {
   };
   if (mission.resources && typeof mission.resources === 'object') {
     out.resources = structuredClone(mission.resources);
+  }
+  if (mission.materials && typeof mission.materials === 'object') {
+    const rawMats = mission.materials;
+    let hullMaterial: HullMaterialId =
+      rawMats.hullMaterial in HULL_MATERIALS ? rawMats.hullMaterial : 'al_li_2195';
+    if (out.gravity === '0g' && HULL_MATERIALS[hullMaterial].surfaceOnly) {
+      hullMaterial = 'al_li_2195';
+    }
+
+    const interiorMaterial: InteriorMaterialId =
+      rawMats.interiorMaterial in INTERIOR_MATERIALS
+        ? rawMats.interiorMaterial
+        : 'al_isogrid';
+
+    let shieldingMaterial: ShieldingMaterialId =
+      rawMats.shieldingMaterial in SHIELDING_MATERIALS
+        ? rawMats.shieldingMaterial
+        : 'hdpe_polyethylene';
+    if (out.gravity === '0g' && SHIELDING_MATERIALS[shieldingMaterial].surfaceOnly) {
+      shieldingMaterial = 'hdpe_polyethylene';
+    }
+
+    const launchProvider: LaunchProviderId =
+      rawMats.launchProvider in LAUNCH_PROVIDERS
+        ? rawMats.launchProvider
+        : 'commercial_heavy';
+
+    const sanitizedMats: HabitatMaterialsConfig = {
+      hullMaterial,
+      interiorMaterial,
+      shieldingMaterial,
+      launchProvider,
+      ...(typeof rawMats.customLaunchCostPerKgUsd === 'number' &&
+      Number.isFinite(rawMats.customLaunchCostPerKgUsd)
+        ? {
+            customLaunchCostPerKgUsd: Math.round(
+              clampFinite(rawMats.customLaunchCostPerKgUsd, 100, 100000)
+            ),
+          }
+        : {}),
+      ...(typeof rawMats.targetBudgetM === 'number' &&
+      Number.isFinite(rawMats.targetBudgetM) &&
+      rawMats.targetBudgetM > 0
+        ? {
+            targetBudgetM: Number(clampFinite(rawMats.targetBudgetM, 5, 50000).toFixed(1)),
+          }
+        : {}),
+    };
+    out.materials = sanitizedMats;
   }
   return out;
 }
@@ -948,29 +1012,256 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
 
   const structureVolumeM3 = Math.max(0, grossVolumeM3 - innerVolumeM3 + deckSlabVolume);
 
-  const shellDensity =
-    hull.type === 'inflatable' ? 210 : hull.type === 'surface_dome' ? 320 : 390;
-  const structuralMassKg = structureVolumeM3 * shellDensity;
-
-  let outfittingMassKg = 0;
-  let equipmentVolumeM3 = 0;
-  for (const z of zones) {
-    const cat = getZoneEffectiveCatalog(z);
-    const zVol = Math.max(0, z.width * z.height * z.zHeight);
-    equipmentVolumeM3 += zVol * cat.equipmentFraction;
-    outfittingMassKg += zVol * cat.massDensityKgPerM3 * 0.38;
-  }
-
-  // Avoid double-counting consumables: replace lumped 4.2 kg/CM-d when explicit resources are active
+  const mats = mission.materials;
   const resourceSummary = evaluateMissionResources(mission, zones);
   const consumablesMassKg =
     resourceSummary.consumablesMassBasis === 'explicit_resource_model'
       ? resourceSummary.carriedConsumablesMassKg
       : mission.crewSize * mission.durationDays * 4.2;
 
-  const estimatedMassKg = Math.round(structuralMassKg + outfittingMassKg + consumablesMassKg);
-  const costPerKgUsd = mission.gravity === '0g' ? 12500 : mission.gravity === '1/6g' ? 16000 : 21000;
-  const estimatedLaunchCostM = Number(((estimatedMassKg * costPerKgUsd) / 1_000_000).toFixed(1));
+  let baseOutfittingMassKg = 0;
+  let equipmentVolumeM3 = 0;
+  for (const z of zones) {
+    const cat = getZoneEffectiveCatalog(z);
+    const zVol = Math.max(0, z.width * z.height * z.zHeight);
+    equipmentVolumeM3 += zVol * cat.equipmentFraction;
+    baseOutfittingMassKg += zVol * cat.massDensityKgPerM3 * 0.38;
+  }
+
+  let structuralMassKg = 0;
+  let launchedStructuralKg = 0;
+  let interiorMassKg = baseOutfittingMassKg;
+  let shieldingMassKg = 0;
+  let launchedShieldingKg = 0;
+  let estimatedMassKg = 0;
+  let estimatedLaunchCostM = 0;
+  let costBreakdown: HabitatCostBreakdown;
+
+  if (!mats) {
+    const shellDensity =
+      hull.type === 'inflatable' ? 210 : hull.type === 'surface_dome' ? 320 : 390;
+    structuralMassKg = structureVolumeM3 * shellDensity;
+    launchedStructuralKg = structuralMassKg;
+    estimatedMassKg = Math.round(structuralMassKg + interiorMassKg + consumablesMassKg);
+    const costPerKgUsd =
+      mission.gravity === '0g' ? 12500 : mission.gravity === '1/6g' ? 16000 : 21000;
+    estimatedLaunchCostM = Number(((estimatedMassKg * costPerKgUsd) / 1_000_000).toFixed(1));
+    const totalM = estimatedLaunchCostM;
+
+    const rawItems: Omit<BomLineItem, 'sharePct'>[] = [
+      {
+        id: 'bom-structure',
+        category: 'structure',
+        label: 'Primary Pressure Structure (Baseline)',
+        materialOrSystem: hull.type,
+        massKg: Math.round(structuralMassKg),
+        launchedMassKg: Math.round(structuralMassKg),
+        costM: 0,
+        notes: 'Configured materials unset; parametric fabrication not itemized.',
+      },
+      {
+        id: 'bom-interior',
+        category: 'interior',
+        label: 'Interior Racks & Partitions',
+        materialOrSystem: `${zones.length} modules`,
+        massKg: Math.round(interiorMassKg),
+        launchedMassKg: Math.round(interiorMassKg),
+        costM: 0,
+        notes: 'Zone equipment mass density baseline.',
+      },
+      {
+        id: 'bom-eclss',
+        category: 'eclss_resources',
+        label: 'Life-Support & Consumables',
+        materialOrSystem:
+          resourceSummary.consumablesMassBasis === 'explicit_resource_model'
+            ? 'Explicit Resource Model'
+            : 'Legacy Lumped (4.2 kg/CM-d)',
+        massKg: Math.round(consumablesMassKg),
+        launchedMassKg: Math.round(consumablesMassKg),
+        costM: 0,
+        notes: 'Mass carried for mission endurance.',
+      },
+      {
+        id: 'bom-launch',
+        category: 'launch',
+        label: 'Launch Delivery Estimate',
+        materialOrSystem: 'Heritage Expendable Baseline',
+        massKg: estimatedMassKg,
+        launchedMassKg: estimatedMassKg,
+        costM: estimatedLaunchCostM,
+        notes: `$${costPerKgUsd.toLocaleString()}/kg × ${estimatedMassKg.toLocaleString()} kg`,
+      },
+    ];
+    costBreakdown = {
+      configured: false,
+      targetBudgetM: null,
+      totalProgramCostM: totalM,
+      fabricationAndHardwareCostM: 0,
+      launchCostM: estimatedLaunchCostM,
+      integrationContingencyM: 0,
+      totalDryAndWetMassKg: estimatedMassKg,
+      totalLaunchedMassKg: estimatedMassKg,
+      launchCostPerKgUsd: costPerKgUsd,
+      withinBudget: null,
+      budgetDeltaM: null,
+      items: rawItems.map((it) => ({
+        ...it,
+        sharePct: totalM > 0 ? Number(((it.costM / totalM) * 100).toFixed(1)) : 0,
+      })),
+      basisNotice: COST_BASIS_DISCLAIMER,
+    };
+  } else {
+    const hullMat = HULL_MATERIALS[mats.hullMaterial] ?? HULL_MATERIALS.al_li_2195;
+    const intMat = INTERIOR_MATERIALS[mats.interiorMaterial] ?? INTERIOR_MATERIALS.al_isogrid;
+    const shieldMat =
+      SHIELDING_MATERIALS[mats.shieldingMaterial] ?? SHIELDING_MATERIALS.hdpe_polyethylene;
+    const launchPerKg = getLaunchCostPerKg(mission.gravity, mats);
+
+    structuralMassKg = structureVolumeM3 * hullMat.effectiveShellDensityKgPerM3;
+    launchedStructuralKg = structuralMassKg * hullMat.launchMassFraction;
+    const structFabM = Number(((structuralMassKg * hullMat.fabCostUsdPerKg) / 1_000_000).toFixed(2));
+
+    interiorMassKg = baseOutfittingMassKg * intMat.massFactor;
+    const intFabM = Number(((interiorMassKg * intMat.fabCostUsdPerKg) / 1_000_000).toFixed(2));
+
+    shieldingMassKg = usableFootprintAreaM2 * hull.decks * shieldMat.massPerM2FloorKg;
+    launchedShieldingKg = shieldingMassKg * shieldMat.launchMassFraction;
+    const shieldFabM = Number(((shieldingMassKg * shieldMat.fabCostUsdPerKg) / 1_000_000).toFixed(2));
+
+    const resCfg = mission.resources;
+    const eclssHardwareFactorKg = resCfg?.configured
+      ? resCfg.co2RemovalCapacityKgPerDay * 32 +
+        resCfg.o2GenerationCapacityKgPerDay * 45 +
+        resCfg.waterProcessingCapacityKgPerDay * 18 +
+        resCfg.availableEclssPowerKw * 48
+      : mission.crewSize * 95;
+    const eclssCostM = Number(
+      ((eclssHardwareFactorKg * 6800 + consumablesMassKg * 420) / 1_000_000).toFixed(2)
+    );
+
+    estimatedMassKg = Math.round(
+      structuralMassKg + interiorMassKg + shieldingMassKg + consumablesMassKg
+    );
+    const totalLaunchedMassKg = Math.round(
+      launchedStructuralKg + interiorMassKg + launchedShieldingKg + consumablesMassKg
+    );
+    const launchCostM = Number(((totalLaunchedMassKg * launchPerKg) / 1_000_000).toFixed(2));
+    estimatedLaunchCostM = Number(launchCostM.toFixed(1));
+
+    const fabricationAndHardwareCostM = Number(
+      (structFabM + intFabM + shieldFabM + eclssCostM).toFixed(2)
+    );
+    const integrationContingencyM = Number(
+      ((fabricationAndHardwareCostM + launchCostM) * 0.15).toFixed(2)
+    );
+    const totalProgramCostM = Number(
+      (fabricationAndHardwareCostM + launchCostM + integrationContingencyM).toFixed(1)
+    );
+
+    const targetBudgetM =
+      typeof mats.targetBudgetM === 'number' &&
+      Number.isFinite(mats.targetBudgetM) &&
+      mats.targetBudgetM > 0
+        ? Number(mats.targetBudgetM.toFixed(1))
+        : null;
+    const withinBudget = targetBudgetM !== null ? totalProgramCostM <= targetBudgetM : null;
+    const budgetDeltaM =
+      targetBudgetM !== null ? Number((targetBudgetM - totalProgramCostM).toFixed(1)) : null;
+
+    const launchProviderName =
+      mats.launchProvider === 'custom'
+        ? `Custom ($${launchPerKg.toLocaleString()}/kg)`
+        : LAUNCH_PROVIDERS[mats.launchProvider]?.name ?? mats.launchProvider;
+
+    const rawItems: Omit<BomLineItem, 'sharePct'>[] = [
+      {
+        id: 'bom-structure',
+        category: 'structure',
+        label: 'Primary Pressure Shell',
+        materialOrSystem: hullMat.name,
+        massKg: Math.round(structuralMassKg),
+        launchedMassKg: Math.round(launchedStructuralKg),
+        costM: structFabM,
+        notes: `${structureVolumeM3.toFixed(1)} m³ shell • ${hullMat.radiationBaseGcm2} g/cm² base${hullMat.surfaceOnly ? ' (ISRU launch mass 28%)' : ''}`,
+      },
+      {
+        id: 'bom-interior',
+        category: 'interior',
+        label: 'Bulkheads, Racks & Interior',
+        materialOrSystem: intMat.name,
+        massKg: Math.round(interiorMassKg),
+        launchedMassKg: Math.round(interiorMassKg),
+        costM: intFabM,
+        notes: `${zones.length} functional zones • ${intMat.acousticBonusDb >= 0 ? `+${intMat.acousticBonusDb} dB` : ''} acoustics`,
+      },
+      {
+        id: 'bom-shielding',
+        category: 'shielding',
+        label: 'Radiation & MMOD Shielding',
+        materialOrSystem: shieldMat.name,
+        massKg: Math.round(shieldingMassKg),
+        launchedMassKg: Math.round(launchedShieldingKg),
+        costM: shieldFabM,
+        notes: `+${shieldMat.extraGcm2} g/cm² SPE shield across ${usableFootprintAreaM2.toFixed(1)}×${hull.decks} m²`,
+      },
+      {
+        id: 'bom-eclss',
+        category: 'eclss_resources',
+        label: 'Life-Support & Consumables',
+        materialOrSystem:
+          resourceSummary.consumablesMassBasis === 'explicit_resource_model'
+            ? `Explicit Model (${resourceSummary.modeledSupportedDays}d)`
+            : 'Legacy Estimate',
+        massKg: Math.round(consumablesMassKg),
+        launchedMassKg: Math.round(consumablesMassKg),
+        costM: eclssCostM,
+        notes: 'Includes O₂/CO₂/H₂O hardware sizing + consumables',
+      },
+      {
+        id: 'bom-launch',
+        category: 'launch',
+        label: 'Launch Vehicle Delivery',
+        materialOrSystem: launchProviderName,
+        massKg: estimatedMassKg,
+        launchedMassKg: totalLaunchedMassKg,
+        costM: Number(launchCostM.toFixed(2)),
+        notes: `$${launchPerKg.toLocaleString()}/kg × ${totalLaunchedMassKg.toLocaleString()} kg launched`,
+      },
+      {
+        id: 'bom-integration',
+        category: 'integration',
+        label: 'AI&T + 15% Program Contingency',
+        materialOrSystem: 'Systems Engineering & Assembly',
+        massKg: 0,
+        launchedMassKg: 0,
+        costM: integrationContingencyM,
+        notes: '15% parametric reserve on fab + launch',
+      },
+    ];
+
+    costBreakdown = {
+      configured: true,
+      targetBudgetM,
+      totalProgramCostM,
+      fabricationAndHardwareCostM,
+      launchCostM: Number(launchCostM.toFixed(1)),
+      integrationContingencyM: Number(integrationContingencyM.toFixed(1)),
+      totalDryAndWetMassKg: estimatedMassKg,
+      totalLaunchedMassKg,
+      launchCostPerKgUsd: launchPerKg,
+      withinBudget,
+      budgetDeltaM,
+      items: rawItems.map((it) => ({
+        ...it,
+        sharePct:
+          totalProgramCostM > 0
+            ? Number(((it.costM / totalProgramCostM) * 100).toFixed(1))
+            : 0,
+      })),
+      basisNotice: COST_BASIS_DISCLAIMER,
+    };
+  }
 
   return {
     grossFootprintAreaM2: Number(grossFootprintAreaM2.toFixed(2)),
@@ -984,5 +1275,6 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
     conceptualLayoutNotice,
     estimatedMassKg,
     estimatedLaunchCostM,
+    costBreakdown,
   };
 }

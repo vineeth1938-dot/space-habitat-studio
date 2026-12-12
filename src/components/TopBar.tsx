@@ -3,6 +3,7 @@ import {
   Bot,
   Camera,
   Check,
+  Coins,
   Columns2,
   Compass,
   Download,
@@ -36,11 +37,13 @@ export const TopBar: React.FC = () => {
     rightPanelTab,
     rightSidebarCollapsed,
     aiStatus,
+    budgetModalOpen,
     loadPreset,
     setActiveView,
     setViewportMode,
     setJudgeTour,
     setAuditModalOpen,
+    setBudgetModalOpen,
     undo,
     redo,
     undoRuleFix,
@@ -256,6 +259,20 @@ export const TopBar: React.FC = () => {
               <span className="hidden 2xl:inline">Snapshot</span>
             </>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setBudgetModalOpen(true)}
+          title="Synthesize Complete Habitat (Shape, Materials, Shielding & ECLSS) for a Target Budget"
+          className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+            budgetModalOpen
+              ? 'bg-emerald-600 text-white border-emerald-700'
+              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-300'
+          }`}
+        >
+          <Coins className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Budget Build</span>
         </button>
 
         <button

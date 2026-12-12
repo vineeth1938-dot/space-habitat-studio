@@ -5,6 +5,7 @@ import {
   DrillScenario,
   EgressPoint,
   EvaluationReport,
+  HabitatMaterialsConfig,
   HullChangePreview,
   HullGeometry,
   LayoutSnapshot,
@@ -27,6 +28,7 @@ import {
 } from '../types/ai';
 import { fetchAiStatus } from '../services/aiClient';
 import { HABITAT_PRESETS } from '../data/presets';
+import { DEFAULT_MATERIALS_CONFIG } from '../data/materialCatalog';
 import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import { evaluateHabitat } from '../engine/ruleEngine';
 import { autoOptimizeLayout } from '../engine/autoOptimize';
@@ -256,6 +258,9 @@ export interface HabitatState {
   customTemplates: CustomZoneTemplate[];
   customModalOpen: boolean;
 
+  // Budget & Materials Full-Habitat Synthesizer
+  budgetModalOpen: boolean;
+
   past: HistoryEntry[];
   future: HistoryEntry[];
   lastOptimization: OptimizationSummary | null;
@@ -301,6 +306,10 @@ export interface HabitatState {
   clearResourcesConfig: () => void;
   addResupplyEvent: (ev: Omit<ResupplyEvent, 'id'>) => void;
   removeResupplyEvent: (id: string) => void;
+  setBudgetModalOpen: (open: boolean) => void;
+  updateMaterials: (partial: Partial<HabitatMaterialsConfig>) => void;
+  clearMaterialsConfig: () => void;
+  applyBudgetDesign: (mission: MissionConfig, zones: ZoneNode[], snapshotLabel?: string) => void;
   exportWorkspaceJson: () => string;
   importWorkspaceJson: (jsonText: string) => { ok: boolean; error?: string };
   addZone: (type: ZoneType, x?: number, y?: number) => void;
@@ -773,6 +782,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   customTemplates: bootCustomTemplates,
   customModalOpen: false,
+  budgetModalOpen: false,
 
   past: [],
   future: [],
@@ -1332,6 +1342,85 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       mission,
       report,
       stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  setBudgetModalOpen: (open) => set({ budgetModalOpen: open }),
+
+  updateMaterials: (partial) => {
+    const state = get();
+    const base = state.mission.materials ?? DEFAULT_MATERIALS_CONFIG;
+    const nextMaterials: HabitatMaterialsConfig = {
+      ...base,
+      ...partial,
+    };
+    const mission = sanitizeMissionConfig({ ...state.mission, materials: nextMaterials });
+    const { report, stormStress } = recompute(mission, state.zones, state.weather);
+    set({
+      mission,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  clearMaterialsConfig: () => {
+    const state = get();
+    const { materials: _omit, ...restMission } = state.mission;
+    const mission = sanitizeMissionConfig(restMission);
+    const { report, stormStress } = recompute(mission, state.zones, state.weather);
+    set({
+      mission,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  applyBudgetDesign: (rawMission, rawZones, snapshotLabel) => {
+    const state = get();
+    const mission = sanitizeMissionConfig(structuredClone(rawMission));
+    const zones = structuredClone(rawZones).map((z) => clampZoneToHull(z, mission.hull));
+    const beforeSnap: LayoutSnapshot = {
+      schemaVersion: 2,
+      id: `snap-${Date.now().toString(36)}-pre-budget`,
+      name: `Pre-Budget (${state.mission.name}, ${state.report.score}/100)`,
+      timestamp: Date.now(),
+      mission: structuredClone(state.mission),
+      zones: structuredClone(state.zones),
+      report: state.report,
+    };
+    const { report, stormStress } = recompute(mission, zones, state.weather);
+    const afterSnap: LayoutSnapshot = {
+      schemaVersion: 2,
+      id: `snap-${Date.now().toString(36)}-budget`,
+      name: snapshotLabel?.trim() || `${mission.name} (${report.score}/100)`,
+      timestamp: Date.now() + 1,
+      mission: structuredClone(mission),
+      zones: structuredClone(zones),
+      report,
+    };
+    const snapshots = [...state.snapshots, beforeSnap, afterSnap];
+    persistSnapshots(snapshots);
+    set({
+      mission,
+      zones,
+      report,
+      stormStress,
+      snapshots,
+      compareIds: [beforeSnap.id, LIVE_SNAPSHOT_ID],
+      activeDeck: 0,
+      selectedZoneId: null,
+      highlightedZoneIds: [],
+      pendingHullPreview: null,
+      hullValidationError: null,
+      outlineEditor: { ...DEFAULT_OUTLINE_EDITOR_STATE },
+      budgetModalOpen: false,
+      mobileDrawer: 'none',
       past: pushHistory(state),
       future: [],
     });

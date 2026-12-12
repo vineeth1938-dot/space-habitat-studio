@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { EvaluationReport, LightingMode, MissionConfig, Point2D, ZoneNode } from '../types/habitat';
+import { HULL_MATERIALS } from '../data/materialCatalog';
 import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
 import {
   clampFinite,
@@ -972,12 +973,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     };
 
+    const hullMatSpec = mission.materials
+      ? HULL_MATERIALS[mission.materials.hullMaterial]
+      : undefined;
+    const shellColorHex = hullMatSpec ? new THREE.Color(hullMatSpec.colorHex).getHex() : 0xf4f7fb;
+    const shellRoughness = hullMatSpec ? hullMatSpec.roughness : 0.54;
+    const shellMetalness = hullMatSpec ? hullMatSpec.metalness : 0.06;
+
     // Shared architectural materials (disposed per rebuild cleanly via traverse)
     const compositeWallMat = new THREE.MeshStandardMaterial({
-      color: 0xf4f7fb,
+      color: shellColorHex,
       map: sharedWallTexRef.current,
-      roughness: 0.56,
-      metalness: 0.06,
+      roughness: shellRoughness,
+      metalness: shellMetalness,
       side: THREE.DoubleSide,
     });
 
@@ -1012,10 +1020,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             : Math.min(totalHeight, Math.max(0.55, deckHeight * 0.65));
 
       const wallMat = new THREE.MeshStandardMaterial({
-        color: 0xeef3f9,
+        color: hullMatSpec ? shellColorHex : 0xeef3f9,
         map: sharedWallTexRef.current,
-        roughness: 0.48,
-        metalness: 0.08,
+        roughness: shellRoughness,
+        metalness: shellMetalness,
         transparent: !isFP,
         opacity: isFP ? 1.0 : cameraPreset === 'cutaway' ? 0.62 : 0.72,
       });
@@ -1093,10 +1101,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         isTop ? Math.PI * 0.22 : Math.PI / 2
       );
       const domeShellMat = new THREE.MeshPhysicalMaterial({
-        color: 0xf1f5f9,
+        color: hullMatSpec ? shellColorHex : 0xf1f5f9,
         map: sharedWallTexRef.current,
-        roughness: 0.48,
-        metalness: 0.08,
+        roughness: shellRoughness,
+        metalness: shellMetalness,
         transparent: !isFP,
         opacity: isFP ? 1.0 : 0.32,
         side: THREE.DoubleSide,

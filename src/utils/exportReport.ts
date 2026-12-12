@@ -1,6 +1,7 @@
 import { ENGINEERING_REFERENCES, NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
 import {
   EvaluationReport,
+  HabitatCostBreakdown,
   LayoutSnapshot,
   MissionConfig,
   SpaceWeatherTelemetry,
@@ -13,6 +14,7 @@ export interface AuditExportPayload {
   generatedAtUtc: string;
   nonCertificationNotice: string;
   mission: MissionConfig;
+  materialsAndBom?: HabitatCostBreakdown;
   footprintGeometry: {
     footprintPreset: string;
     grossFootprintAreaM2: number;
@@ -92,6 +94,7 @@ export function buildAuditJsonPayload(
     generatedAtUtc: new Date().toISOString(),
     nonCertificationNotice: NON_CERTIFICATION_NOTICE,
     mission,
+    materialsAndBom: report.costBreakdown,
     footprintGeometry: {
       footprintPreset: mission.hull.footprintPreset ?? 'legacy_hull',
       grossFootprintAreaM2: report.grossFootprintAreaM2,
@@ -172,6 +175,7 @@ function escapeHtml(text: string): string {
 export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
   const {
     mission,
+    materialsAndBom: bom,
     footprintGeometry: fg,
     resourceEndurance: re,
     readinessSummary: rs,
@@ -181,6 +185,19 @@ export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
     engineeringReferences,
     nonCertificationNotice,
   } = payload;
+
+  const bomRows = (bom?.items ?? [])
+    .map(
+      (it) => `
+      <tr>
+        <td><strong>${escapeHtml(it.label)}</strong><div class="sub">${escapeHtml(it.notes)}</div></td>
+        <td>${escapeHtml(it.materialOrSystem)}</td>
+        <td class="mono">${it.launchedMassKg > 0 ? `${it.launchedMassKg.toLocaleString()} kg` : '—'}</td>
+        <td class="mono">$${it.costM.toFixed(1)}M</td>
+        <td class="mono">${it.sharePct.toFixed(1)}%</td>
+      </tr>`
+    )
+    .join('');
 
   const refRows = engineeringReferences
     .map(
@@ -322,7 +339,15 @@ export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
     <tbody>${zoneRows || '<tr><td colspan="6">No modules placed.</td></tr>'}</tbody>
   </table>
 
-  <h2>5. Engineering Reference Traceability (${engineeringReferences.length} Sources)</h2>
+  <h2>5. Materials, Launch &amp; Program BOM (${bom?.configured ? `Configured: $${bom.totalProgramCostM}M Total` : 'Baseline Launch Estimate'})</h2>
+  <table>
+    <thead>
+      <tr><th>Component</th><th>Material / System</th><th>Launched Mass</th><th>Cost</th><th>Share</th></tr>
+    </thead>
+    <tbody>${bomRows || '<tr><td colspan="5">No BOM rows.</td></tr>'}</tbody>
+  </table>
+
+  <h2>6. Engineering Reference Traceability (${engineeringReferences.length} Sources)</h2>
   <table>
     <thead>
       <tr><th>Source</th><th>Basis</th><th>Parameter</th><th>Value / Units</th></tr>

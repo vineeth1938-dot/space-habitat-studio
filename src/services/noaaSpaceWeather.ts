@@ -7,6 +7,7 @@ import {
   TelemetryPoint,
   ZoneNode,
 } from '../types/habitat';
+import { getMaterialRadiationBaseGcm2 } from '../data/materialCatalog';
 
 const NOAA_XRAY_URL = 'https://services.swpc.noaa.gov/json/goes/primary/xrays-1-day.json';
 const NOAA_PROTON_URL =
@@ -249,9 +250,8 @@ export function evaluateStormShelterStress(
   const allCrewReachable = hasShelter && report.egress.shelterReachable;
   const worstTransitSec = allCrewReachable ? report.egress.worstShelterTimeSec : 0;
 
-  // Base hull + dedicated Storm Shelter + TransHab adjacent Stowage/ECLSS Water-Wall bonus ([V2 6095])
-  const hullBaseGcm2 =
-    mission.hull.type === 'surface_dome' ? 12 : mission.hull.type === 'inflatable' ? 7 : 6;
+  // Base hull + selected material shielding + Storm Shelter + TransHab Water-Wall bonus ([V2 6095])
+  const hullBaseGcm2 = getMaterialRadiationBaseGcm2(mission.materials, mission.hull.type);
   const shelterCoreGcm2 = hasShelter
     ? Math.min(24, 13 + Math.min(11, shelterVolumeM3 * 1.05))
     : 0;

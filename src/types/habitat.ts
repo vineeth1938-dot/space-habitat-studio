@@ -127,6 +127,70 @@ export interface MissionResourcesConfig {
   resupplyEvents: ResupplyEvent[];
 }
 
+export type HullMaterialId =
+  | 'al_li_2195'
+  | 'kevlar_vectran'
+  | 'cfrp_composite'
+  | 'ti_6al_4v'
+  | 'sintered_regolith';
+
+export type InteriorMaterialId = 'al_isogrid' | 'nomex_honeycomb' | 'acoustic_aerogel';
+
+export type ShieldingMaterialId =
+  | 'hdpe_polyethylene'
+  | 'water_wall_bladders'
+  | 'borated_pe_composite'
+  | 'regolith_berm';
+
+export type LaunchProviderId =
+  | 'super_heavy_reusable'
+  | 'commercial_heavy'
+  | 'heritage_expendable'
+  | 'custom';
+
+export interface HabitatMaterialsConfig {
+  hullMaterial: HullMaterialId;
+  interiorMaterial: InteriorMaterialId;
+  shieldingMaterial: ShieldingMaterialId;
+  launchProvider: LaunchProviderId;
+  customLaunchCostPerKgUsd?: number;
+  targetBudgetM?: number;
+}
+
+export interface BomLineItem {
+  id: string;
+  category:
+    | 'structure'
+    | 'interior'
+    | 'shielding'
+    | 'eclss_resources'
+    | 'launch'
+    | 'integration';
+  label: string;
+  materialOrSystem: string;
+  massKg: number;
+  launchedMassKg: number;
+  costM: number;
+  sharePct: number;
+  notes: string;
+}
+
+export interface HabitatCostBreakdown {
+  configured: boolean;
+  targetBudgetM: number | null;
+  totalProgramCostM: number;
+  fabricationAndHardwareCostM: number;
+  launchCostM: number;
+  integrationContingencyM: number;
+  totalDryAndWetMassKg: number;
+  totalLaunchedMassKg: number;
+  launchCostPerKgUsd: number;
+  withinBudget: boolean | null;
+  budgetDeltaM: number | null;
+  items: BomLineItem[];
+  basisNotice: string;
+}
+
 export interface MissionConfig {
   name: string;
   crewSize: number; // 2 - 12
@@ -134,6 +198,7 @@ export interface MissionConfig {
   gravity: GravityRegime;
   hull: HullGeometry;
   resources?: MissionResourcesConfig;
+  materials?: HabitatMaterialsConfig;
 }
 
 export interface HullChangePreview {
@@ -404,6 +469,7 @@ export interface EvaluationReport {
   consumablesMassBasis: 'explicit_resource_model' | 'legacy_lumped_estimate';
   conceptualLayoutNotice?: string;
   resources: MissionResourceReport;
+  costBreakdown: HabitatCostBreakdown;
   violations: RuleViolation[];
   criticalCount: number;
   warningCount: number;
