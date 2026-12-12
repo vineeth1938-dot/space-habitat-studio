@@ -4,6 +4,7 @@ import {
   Copy,
   Lock,
   Maximize2,
+  RotateCcw,
   RotateCw,
   Route,
   Trash2,
@@ -14,9 +15,123 @@ import {
 } from 'lucide-react';
 import { EvaluationReport, MissionConfig, ZoneNode, ZoneType } from '../types/habitat';
 import { ZONE_CATALOG } from '../data/zoneCatalog';
-import { getHullBounds, getHullCornerRadius, snapToGrid } from '../engine/hullMath';
-import { useHabitatStore } from '../store/habitatStore';
+import {
+  clampZoneToHull,
+  getHullBounds,
+  getHullCornerRadius,
+  getRectOverlapArea,
+  isPointInsideHull,
+  snapToGrid,
+} from '../engine/hullMath';
+import {
+  formatDeckLabel,
+  resolveActiveWalkRoute,
+  useHabitatStore,
+} from '../store/habitatStore';
 import type { CrewEyePoseEvent } from './Viewport3D';
+
+interface Floorplan2DProps {
+  missionOverride?: MissionConfig;
+  zonesOverride?: ZoneNode[];
+  reportOverride?: EvaluationReport;
+  deckOverride?: number;
+  readonly?: boolean;
+  compact?: boolean;
+}
+
+type InteractionState =
+  | null
+  | {
+      mode: 'pan';
+      pointerId: number;
+      startX: number;
+      startY: number;
+      origPanX: number;
+      origPanY: number;
+      dragged: boolean;
+    }
+  | {
+      mode: 'move';
+      pointerId: number;
+      zoneId: string;
+      startClientX: number;
+      startClientY: number;
+      offsetX: number;
+      offsetY: number;
+      recorded: boolean;
+    }
+  | {
+      mode: 'resize';
+      pointerId: number;
+      zoneId: string;
+      startMeterX: number;
+      startMeterY: number;
+      origW: number;
+      origH: number;
+      recorded: boolean;
+    };
+
+const PX_PER_M = 56;
+
+const PASTEL_PALETTE: Record<
+  ZoneType,
+  { fill: string; selectedFill: string; border: string; accent: string }
+> = {
+  crew_quarters: {
+    fill: '#E4EEFF',
+    selectedFill: '#D4E4FF',
+    border: '#3B82F6',
+    accent: '#2563EB',
+  },
+  galley: {
+    fill: '#FEF2DC',
+    selectedFill: '#FDE6BD',
+    border: '#D97706',
+    accent: '#B45309',
+  },
+  hygiene: {
+    fill: '#DCF6F1',
+    selectedFill: '#C6EFE7',
+    border: '#0D9488',
+    accent: '#0F766E',
+  },
+  exercise: {
+    fill: '#FFE5EA',
+    selectedFill: '#FFD3DC',
+    border: '#E11D48',
+    accent: '#BE123C',
+  },
+  eclss: {
+    fill: '#EFE9FE',
+    selectedFill: '#E2D7FE',
+    border: '#7C3AED',
+    accent: '#6D28D9',
+  },
+  medical: {
+    fill: '#E0FAEC',
+    selectedFill: '#C9F5DD',
+    border: '#059669',
+    accent: '#047857',
+  },
+  airlock: {
+    fill: '#DFF4FB',
+    selectedFill: '#C9ECFA',
+    border: '#0284C7',
+    accent: '#0369A1',
+  },
+  storm_shelter: {
+    fill: '#DCEBFE',
+    selectedFill: '#C7E0FE',
+    border: '#0369A1',
+    accent: '#075985',
+  },
+  stowage: {
+    fill: '#E8EEF5',
+    selectedFill: '#DAE4F0',
+    border: '#64748B',
+    accent: '#475569',
+  },
+};
 
 function formatCadModuleLabel(z: ZoneNode, wPx: number, shortLabel: string): string {
   if (wPx < 66) return shortLabel;
@@ -51,48 +166,6 @@ function formatCadModuleLabel(z: ZoneNode, wPx: number, shortLabel: string): str
   }
 }
 
-interface Floorplan2DProps {
-  missionOverride?: MissionConfig;
-  zonesOverride?: ZoneNode[];
-  reportOverride?: EvaluationReport;
-  deckOverride?: number;
-  readonly?: boolean;
-  compact?: boolean;
-}
-
-type InteractionState =
-  | null
-  | {
-      mode: 'pan';
-      pointerId: number;
-      startX: number;
-      startY: number;
-      origPanX: number;
-      origPanY: number;
-    }
-  | {
-      mode: 'move';
-      pointerId: number;
-      zoneId: string;
-      startClientX: number;
-      startClientY: number;
-      offsetX: number;
-      offsetY: number;
-      recorded: boolean;
-    }
-  | {
-      mode: 'resize';
-      pointerId: number;
-      zoneId: string;
-      startMeterX: number;
-      startMeterY: number;
-      origW: number;
-      origH: number;
-      recorded: boolean;
-    };
-
-const PX_PER_M = 56;
-
 export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   missionOverride,
   zonesOverride,
@@ -116,6 +189,13 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [interaction, setInteraction] = useState<InteractionState>(null);
+  const [dragPreview, setDragPreview] = useState<{
+    zoneId: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const [crewEyePose, setCrewEyePose] = useState<CrewEyePoseEvent | null>(null);
 
   useEffect(() => {
@@ -135,21 +215,50 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
   const interactionRef = useRef(interaction);
+  const dragPreviewRef = useRef(dragPreview);
   zoomRef.current = zoom;
   panRef.current = pan;
   interactionRef.current = interaction;
+  dragPreviewRef.current = dragPreview;
 
-  const padM = 1.05;
+  // Generous architectural drafting padding around the hull
+  const padM = compact ? 0.9 : 1.7;
   const vbWidth = (hullW + padM * 2) * PX_PER_M;
   const vbHeight = (hullD + padM * 2) * PX_PER_M;
   const toPx = (m: number) => (m + padM) * PX_PER_M;
 
   const deckZones = useMemo(
-    () => zones.filter((z) => z.deck === activeDeck),
-    [zones, activeDeck]
+    () =>
+      zones
+        .filter((z) => z.deck === activeDeck)
+        .map((z) =>
+          dragPreview && dragPreview.zoneId === z.id
+            ? {
+                ...z,
+                x: dragPreview.x,
+                y: dragPreview.y,
+                width: dragPreview.width,
+                height: dragPreview.height,
+              }
+            : z
+        ),
+    [zones, activeDeck, dragPreview]
   );
 
-  // Center pan on highlighted zone when clicking a violation in Inspector while zoomed
+  const otherDeckZones = useMemo(
+    () => (hull.decks > 1 ? zones.filter((z) => z.deck !== activeDeck) : []),
+    [zones, activeDeck, hull.decks]
+  );
+
+  const dragCollides = useMemo(() => {
+    if (!dragPreview) return false;
+    const active = deckZones.find((z) => z.id === dragPreview.zoneId);
+    if (!active) return false;
+    return deckZones.some(
+      (other) => other.id !== active.id && getRectOverlapArea(active, other) > 0.05
+    );
+  }, [deckZones, dragPreview]);
+
   useEffect(() => {
     if (readonly || store.focusPulseTick === 0 || store.highlightedZoneIds.length === 0) return;
     const target = zones.find((z) => z.id === store.highlightedZoneIds[0]);
@@ -198,7 +307,6 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
 
   const hasActiveInteraction = interaction !== null;
 
-  // Attach global pointer/blur listeners ONCE per drag/resize/pan gesture without memory leaks
   useEffect(() => {
     if (!hasActiveInteraction || readonly) return;
 
@@ -207,9 +315,16 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
       if (!active || e.pointerId !== active.pointerId) return;
 
       if (active.mode === 'pan') {
+        const slop = Math.hypot(e.clientX - active.startX, e.clientY - active.startY);
+        if (!active.dragged && slop < 5) return;
         const scale = getSvgScale(zoomRef.current);
         const dx = (e.clientX - active.startX) * scale;
         const dy = (e.clientY - active.startY) * scale;
+        if (!active.dragged) {
+          const updated: InteractionState = { ...active, dragged: true };
+          interactionRef.current = updated;
+          setInteraction(updated);
+        }
         setPan({
           x: active.origPanX + dx,
           y: active.origPanY + dy,
@@ -224,9 +339,24 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         );
         if (!active.recorded && slop < 3) return;
         const pt = clientToMeters(e.clientX, e.clientY);
-        const nx = snapToGrid(pt.x - active.offsetX);
-        const ny = snapToGrid(pt.y - active.offsetY);
-        useHabitatStore.getState().moveZone(active.zoneId, nx, ny, !active.recorded);
+        const st = useHabitatStore.getState();
+        const target = st.zones.find((z) => z.id === active.zoneId);
+        if (!target || target.locked) return;
+
+        // Smooth 0.05m visual tracking during 60fps drag (snaps strictly to 0.25m grid on pointerup)
+        const rawX = Math.round((pt.x - active.offsetX) * 20) / 20;
+        const rawY = Math.round((pt.y - active.offsetY) * 20) / 20;
+        const clamped = clampZoneToHull({ ...target, x: rawX, y: rawY }, st.mission.hull);
+        const nextPreview = {
+          zoneId: active.zoneId,
+          x: rawX >= clamped.x - 0.12 && rawX <= clamped.x + 0.12 ? rawX : clamped.x,
+          y: rawY >= clamped.y - 0.12 && rawY <= clamped.y + 0.12 ? rawY : clamped.y,
+          width: target.width,
+          height: target.height,
+        };
+        dragPreviewRef.current = nextPreview;
+        setDragPreview(nextPreview);
+
         if (!active.recorded) {
           const updated: InteractionState = { ...active, recorded: true };
           interactionRef.current = updated;
@@ -239,16 +369,26 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         const pt = clientToMeters(e.clientX, e.clientY);
         const dw = pt.x - active.startMeterX;
         const dh = pt.y - active.startMeterY;
-        useHabitatStore
-          .getState()
-          .resizeZone(
-            active.zoneId,
-            active.origW + dw,
-            active.origH + dh,
-            undefined,
-            undefined,
-            !active.recorded
-          );
+        const st = useHabitatStore.getState();
+        const target = st.zones.find((z) => z.id === active.zoneId);
+        if (!target || target.locked) return;
+        const cat = ZONE_CATALOG[target.type] ?? ZONE_CATALOG.stowage;
+        const nw = Math.max(cat.minWidth, snapToGrid(active.origW + dw));
+        const nh = Math.max(cat.minHeight, snapToGrid(active.origH + dh));
+        const clamped = clampZoneToHull(
+          { ...target, width: nw, height: nh },
+          st.mission.hull
+        );
+        const nextPreview = {
+          zoneId: active.zoneId,
+          x: clamped.x,
+          y: clamped.y,
+          width: clamped.width,
+          height: clamped.height,
+        };
+        dragPreviewRef.current = nextPreview;
+        setDragPreview(nextPreview);
+
         if (!active.recorded) {
           const updated: InteractionState = { ...active, recorded: true };
           interactionRef.current = updated;
@@ -260,11 +400,52 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     const stopInteraction = (e?: PointerEvent) => {
       const active = interactionRef.current;
       if (e && active && e.pointerId !== active.pointerId) return;
+
+      // Commit lightweight 60fps drag/resize preview once on pointerup (triggers A* & 3D rebuild once)
+      const pendingPreview = dragPreviewRef.current;
+      if (pendingPreview && e?.type !== 'pointercancel') {
+        useHabitatStore
+          .getState()
+          .commitZoneFrame(
+            pendingPreview.zoneId,
+            pendingPreview.x,
+            pendingPreview.y,
+            pendingPreview.width,
+            pendingPreview.height
+          );
+      }
+      if (pendingPreview) {
+        dragPreviewRef.current = null;
+        setDragPreview(null);
+      }
+
+      // Left-click without drag on empty walkable interior floor drops Coral "B (Destination)" pin
+      if (
+        e &&
+        e.type === 'pointerup' &&
+        active &&
+        active.mode === 'pan' &&
+        !active.dragged &&
+        !compact
+      ) {
+        const pt = clientToMeters(e.clientX, e.clientY);
+        const st = useHabitatStore.getState();
+        const curDeckZones = st.zones.filter((z) => z.deck === st.activeDeck);
+        const hitsZone = curDeckZones.some(
+          (z) => pt.x >= z.x && pt.x <= z.x + z.width && pt.y >= z.y && pt.y <= z.y + z.height
+        );
+        if (!hitsZone && isPointInsideHull(pt.x, pt.y, st.mission.hull)) {
+          st.setWalkPointB(pt.x, pt.y);
+        }
+      }
+
       interactionRef.current = null;
       setInteraction(null);
     };
 
     const onWindowBlur = () => {
+      dragPreviewRef.current = null;
+      setDragPreview(null);
       interactionRef.current = null;
       setInteraction(null);
     };
@@ -292,6 +473,13 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
 
   const handleBackgroundPointerDown = (e: React.PointerEvent) => {
     if (readonly) return;
+    if (e.button === 2 && !compact) {
+      const pt = clientToMeters(e.clientX, e.clientY);
+      if (isPointInsideHull(pt.x, pt.y, hull)) {
+        store.setWalkPointA(pt.x, pt.y);
+      }
+      return;
+    }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     store.selectZone(null);
     const next: InteractionState = {
@@ -301,9 +489,20 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
       startY: e.clientY,
       origPanX: pan.x,
       origPanY: pan.y,
+      dragged: false,
     };
     interactionRef.current = next;
     setInteraction(next);
+  };
+
+  // Right-click inside hull drops Green "A (Start)" pin (preventing browser context menu)
+  const handleContextMenu = (e: React.MouseEvent) => {
+    if (readonly || compact) return;
+    e.preventDefault();
+    const pt = clientToMeters(e.clientX, e.clientY);
+    if (isPointInsideHull(pt.x, pt.y, hull)) {
+      store.setWalkPointA(pt.x, pt.y);
+    }
   };
 
   const handleZonePointerDown = (e: React.PointerEvent, z: ZoneNode) => {
@@ -402,6 +601,19 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     [report.stagnantZoneIds]
   );
 
+  const activeRoute = useMemo(
+    () =>
+      resolveActiveWalkRoute(
+        mission,
+        zones,
+        report,
+        activeDeck,
+        readonly ? null : store.walkPointA,
+        readonly ? null : store.walkPointB
+      ),
+    [mission, zones, report, activeDeck, readonly, store.walkPointA, store.walkPointB]
+  );
+
   const viewBox = `${(vbWidth - vbWidth / zoom) / 2 - pan.x} ${(vbHeight - vbHeight / zoom) / 2 - pan.y} ${vbWidth / zoom} ${vbHeight / zoom}`;
 
   const getChevronPoints = (rot: 0 | 90 | 180 | 270) => {
@@ -412,787 +624,899 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   };
 
   return (
-    <div className="w-full h-full bg-[var(--surface-canvas)] flex flex-col overflow-hidden select-none">
-      {/* Docked CAD Control Strip (Never obscures ruler ticks) */}
-      {!compact && (
-        <div className="min-h-8 shrink-0 bg-[var(--surface-panel)] border-b border-[var(--border-subtle)] px-2.5 py-1 flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[10px] font-mono-telemetry uppercase tracking-wider text-cyan-300 font-semibold">
-              2D CAD • {hullW.toFixed(1)}×{hullD.toFixed(1)}m • 0.25m Grid
-            </span>
-
-            {hull.decks > 1 && !readonly && (
-              <div
-                role="group"
-                aria-label="Deck Selector"
-                className="flex items-center bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded p-0.5 gap-0.5"
-              >
-                {Array.from({ length: hull.decks }).map((_, d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => store.setActiveDeck(d)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono-telemetry cursor-pointer transition-colors ${
-                      activeDeck === d
-                        ? 'bg-cyan-500/20 text-cyan-200 font-semibold'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    Deck {d + 1}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {!readonly && (
-            <div className="flex items-center gap-1 flex-wrap">
-              <button
-                type="button"
-                aria-pressed={store.showEgressOverlay}
-                onClick={store.toggleEgressOverlay}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
-                  store.showEgressOverlay
-                    ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40'
-                    : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Route className="w-3 h-3" />
-                Egress
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={store.showAirflowOverlay}
-                onClick={store.toggleAirflowOverlay}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
-                  store.showAirflowOverlay
-                    ? 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40'
-                    : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-                title="Toggle ISS IMV Airflow & CO2 Pocket Overlay"
-              >
-                <Wind className="w-3 h-3" />
-                Airflow
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={store.showHazardOverlay}
-                onClick={store.toggleHazardOverlay}
-                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
-                  store.showHazardOverlay
-                    ? 'bg-rose-500/15 text-rose-200 border-rose-500/40'
-                    : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <AlertTriangle className="w-3 h-3" />
-                Hazards
-              </button>
-
-              <div className="flex items-center bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(2.8, Number((z * 1.15).toFixed(2))))}
-                  className="p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                  title="Zoom In"
-                  aria-label="Zoom In"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(0.55, Number((z * 0.85).toFixed(2))))}
-                  className="p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                  title="Zoom Out"
-                  aria-label="Zoom Out"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setZoom(1);
-                    setPan({ x: 0, y: 0 });
-                  }}
-                  className="p-1 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                  title="Reset View"
-                  aria-label="Reset View"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
+    <div className="relative w-full h-full bg-[#F4F7FA] overflow-hidden select-none">
       {/* Interactive SVG CAD Canvas */}
-      <div className="relative flex-1 min-h-0 w-full">
-        <svg
-          ref={svgRef}
-          viewBox={viewBox}
-          onWheel={handleWheel}
-          onPointerDown={handleBackgroundPointerDown}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={handleDrop}
-          style={{ touchAction: readonly ? 'pan-y' : 'none' }}
-          className={`w-full h-full ${readonly ? 'cursor-default' : 'cursor-crosshair'}`}
-        >
-          <defs>
-            <pattern
-              id={`grid-minor-${uid}`}
-              width={PX_PER_M * 0.25}
-              height={PX_PER_M * 0.25}
-              patternUnits="userSpaceOnUse"
-            >
-              <path
-                d={`M ${PX_PER_M * 0.25} 0 L 0 0 0 ${PX_PER_M * 0.25}`}
-                fill="none"
-                stroke="#1e293b"
-                strokeWidth="0.6"
-                strokeOpacity="0.45"
-              />
-            </pattern>
-            <pattern
-              id={`grid-major-${uid}`}
-              width={PX_PER_M}
-              height={PX_PER_M}
-              patternUnits="userSpaceOnUse"
-            >
-              <rect width={PX_PER_M} height={PX_PER_M} fill={`url(#grid-minor-${uid})`} />
-              <path
-                d={`M ${PX_PER_M} 0 L 0 0 0 ${PX_PER_M}`}
-                fill="none"
-                stroke="#334155"
-                strokeWidth="1"
-                strokeOpacity="0.55"
-              />
-            </pattern>
+      <svg
+        ref={svgRef}
+        viewBox={viewBox}
+        onWheel={handleWheel}
+        onPointerDown={handleBackgroundPointerDown}
+        onContextMenu={handleContextMenu}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+        style={{ touchAction: readonly ? 'pan-y' : 'none' }}
+        className={`w-full h-full ${readonly ? 'cursor-default' : 'cursor-crosshair'}`}
+      >
+        <defs>
+          <pattern
+            id={`grid-minor-${uid}`}
+            width={PX_PER_M * 0.25}
+            height={PX_PER_M * 0.25}
+            patternUnits="userSpaceOnUse"
+          >
+            <path
+              d={`M ${PX_PER_M * 0.25} 0 L 0 0 0 ${PX_PER_M * 0.25}`}
+              fill="none"
+              stroke="#E4EBF2"
+              strokeWidth="0.65"
+            />
+          </pattern>
+          <pattern
+            id={`grid-major-${uid}`}
+            width={PX_PER_M}
+            height={PX_PER_M}
+            patternUnits="userSpaceOnUse"
+          >
+            <rect width={PX_PER_M} height={PX_PER_M} fill={`url(#grid-minor-${uid})`} />
+            <path
+              d={`M ${PX_PER_M} 0 L 0 0 0 ${PX_PER_M}`}
+              fill="none"
+              stroke="#D3DDE9"
+              strokeWidth="0.95"
+            />
+          </pattern>
 
-            {deckZones.map((z) => (
-              <clipPath key={`clip-${z.id}`} id={`clip-${uid}-${z.id}`}>
-                <rect
-                  x={toPx(z.x) + 3}
-                  y={toPx(z.y) + 3}
-                  width={Math.max(4, z.width * PX_PER_M - 6)}
-                  height={Math.max(4, z.height * PX_PER_M - 6)}
-                  rx="3"
-                />
-              </clipPath>
+          <filter id={`hull-shadow-${uid}`} x="-8%" y="-8%" width="116%" height="120%">
+            <feDropShadow dx="0" dy="6" stdDeviation="10" floodColor="#0F172A" floodOpacity="0.07" />
+          </filter>
+
+          {deckZones.map((z) => (
+            <clipPath key={`clip-${z.id}`} id={`clip-${uid}-${z.id}`}>
+              <rect
+                x={toPx(z.x) + 3}
+                y={toPx(z.y) + 3}
+                width={Math.max(4, z.width * PX_PER_M - 6)}
+                height={Math.max(4, z.height * PX_PER_M - 6)}
+                rx="4"
+              />
+            </clipPath>
+          ))}
+        </defs>
+
+        {/* Cool-Silver Fine Hairline 0.25m Engineering Grid */}
+        <rect
+          x={-vbWidth}
+          y={-vbHeight}
+          width={vbWidth * 3}
+          height={vbHeight * 3}
+          fill={`url(#grid-major-${uid})`}
+        />
+
+        {/* Pressure Hull Outer Composite Shell & Clean White Cabin Floor */}
+        {hull.type === 'surface_dome' ? (
+          <g filter={`url(#hull-shadow-${uid})`}>
+            <circle
+              cx={toPx(hullW / 2)}
+              cy={toPx(hullD / 2)}
+              r={(hullW / 2) * PX_PER_M}
+              fill="#DCE5F0"
+              stroke="#64748B"
+              strokeWidth="2.5"
+            />
+            <circle
+              cx={toPx(hullW / 2)}
+              cy={toPx(hullD / 2)}
+              r={(hullW / 2 - wall) * PX_PER_M}
+              fill="#F9FBFD"
+              stroke="#94A3B8"
+              strokeWidth="1.25"
+              strokeDasharray="6 4"
+            />
+          </g>
+        ) : (
+          <g filter={`url(#hull-shadow-${uid})`}>
+            <rect
+              x={toPx(0)}
+              y={toPx(0)}
+              width={hullW * PX_PER_M}
+              height={hullD * PX_PER_M}
+              rx={cornerR * PX_PER_M}
+              ry={cornerR * PX_PER_M}
+              fill="#DCE5F0"
+              stroke={hull.type === 'inflatable' ? '#7C3AED' : '#64748B'}
+              strokeWidth="2.5"
+            />
+            <rect
+              x={toPx(wall)}
+              y={toPx(wall)}
+              width={(hullW - wall * 2) * PX_PER_M}
+              height={(hullD - wall * 2) * PX_PER_M}
+              rx={Math.max(0, cornerR - wall) * PX_PER_M}
+              ry={Math.max(0, cornerR - wall) * PX_PER_M}
+              fill="#F9FBFD"
+              stroke="#94A3B8"
+              strokeWidth="1.2"
+              strokeDasharray="6 4"
+            />
+          </g>
+        )}
+
+        {/* Dimension Rulers (Charcoal Slate >= 5:1 on #EAEFF4) */}
+        {!compact && (
+          <g className="font-mono-telemetry" fill="#526277" fontSize="10" pointerEvents="none">
+            {Array.from({ length: Math.floor(hullW) + 1 }).map((_, m) => (
+              <text key={`rx-${m}`} x={toPx(m)} y={toPx(-0.3)} textAnchor="middle">
+                {m}m
+              </text>
             ))}
-          </defs>
+            {Array.from({ length: Math.floor(hullD) + 1 }).map((_, m) => (
+              <text key={`ry-${m}`} x={toPx(-0.38)} y={toPx(m) + 3.5} textAnchor="end">
+                {m}m
+              </text>
+            ))}
+          </g>
+        )}
 
-          {/* Background Grid */}
-          <rect
-            x={-vbWidth}
-            y={-vbHeight}
-            width={vbWidth * 3}
-            height={vbHeight * 3}
-            fill={`url(#grid-major-${uid})`}
-          />
+        {/* Empty Deck State */}
+        {deckZones.length === 0 && !readonly && (
+          <text
+            x={toPx(hullW / 2)}
+            y={toPx(hullD / 2)}
+            textAnchor="middle"
+            fill="#475569"
+            fontSize="12.5"
+            fontWeight="500"
+            pointerEvents="none"
+          >
+            Deck {activeDeck + 1} empty — drag or add zones from the left panel
+          </text>
+        )}
 
-          {/* Pressure Hull Outer & Inner Envelope */}
-          {hull.type === 'surface_dome' ? (
-            <g>
-              <circle
-                cx={toPx(hullW / 2)}
-                cy={toPx(hullD / 2)}
-                r={(hullW / 2) * PX_PER_M}
-                fill="#0f172a"
-                fillOpacity="0.9"
-                stroke="#38bdf8"
-                strokeWidth="3"
-                strokeOpacity="0.68"
-              />
-              <circle
-                cx={toPx(hullW / 2)}
-                cy={toPx(hullD / 2)}
-                r={(hullW / 2 - wall) * PX_PER_M}
-                fill="#0b1220"
-                stroke="#475569"
-                strokeWidth="1.5"
-                strokeDasharray="6 4"
-              />
-            </g>
-          ) : (
-            <g>
-              <rect
-                x={toPx(0)}
-                y={toPx(0)}
-                width={hullW * PX_PER_M}
-                height={hullD * PX_PER_M}
-                rx={cornerR * PX_PER_M}
-                ry={cornerR * PX_PER_M}
-                fill="#0f172a"
-                fillOpacity="0.9"
-                stroke={hull.type === 'inflatable' ? '#a855f7' : '#38bdf8'}
-                strokeWidth="3.5"
-                strokeOpacity="0.72"
-              />
-              <rect
-                x={toPx(wall)}
-                y={toPx(wall)}
-                width={(hullW - wall * 2) * PX_PER_M}
-                height={(hullD - wall * 2) * PX_PER_M}
-                rx={Math.max(0, cornerR - wall) * PX_PER_M}
-                ry={Math.max(0, cornerR - wall) * PX_PER_M}
-                fill="#0b1220"
-                stroke="#475569"
-                strokeWidth="1.25"
-                strokeDasharray="6 4"
-              />
-            </g>
-          )}
-
-          {/* Dimension Rulers (High-contrast slate >= 4.5:1) */}
-          {!compact && (
-            <g className="font-mono-telemetry" fill="#94a3b8" fontSize="10.5" pointerEvents="none">
-              {Array.from({ length: Math.floor(hullW) + 1 }).map((_, m) => (
-                <text key={`rx-${m}`} x={toPx(m)} y={toPx(-0.32)} textAnchor="middle">
-                  {m}m
-                </text>
-              ))}
-              {Array.from({ length: Math.floor(hullD) + 1 }).map((_, m) => (
-                <text key={`ry-${m}`} x={toPx(-0.42)} y={toPx(m) + 4} textAnchor="end">
-                  {m}m
-                </text>
-              ))}
-            </g>
-          )}
-
-          {/* Empty Deck Teaching State */}
-          {deckZones.length === 0 && !readonly && (
-            <text
-              x={toPx(hullW / 2)}
-              y={toPx(hullD / 2)}
-              textAnchor="middle"
-              fill="#cbd5e1"
-              fontSize="13"
-              className="font-mono-telemetry"
-              pointerEvents="none"
-            >
-              Deck {activeDeck + 1} Clear — Add modules from Zone Library or select a Heritage Preset
-            </text>
-          )}
-
-          {/* Background Acoustic Hazard Aura Circles (Underneath module cards) */}
-          {(store.showHazardOverlay || readonly) && (
-            <g pointerEvents="none">
-              {report.acousticPairs
-                .filter((p) => p.violates)
-                .map((p) => {
-                  const src = deckZones.find((z) => z.id === p.sourceId);
-                  if (!src) return null;
-                  const sx = toPx(src.x + src.width / 2);
-                  const sy = toPx(src.y + src.height / 2);
-                  return (
-                    <circle
-                      key={`ac-aura-${p.sourceId}-${p.targetId}`}
-                      cx={sx}
-                      cy={sy}
-                      r={2.2 * PX_PER_M}
-                      fill="#f43f5e"
-                      fillOpacity="0.06"
-                      stroke="#f43f5e"
-                      strokeWidth="1.1"
-                      strokeDasharray="4 4"
-                      strokeOpacity="0.38"
-                    />
-                  );
-                })}
-            </g>
-          )}
-
-          {/* Corridor Layer: ISS IMV Ventilation / CO2 Airflow Overlay (Underneath module cards) */}
-          {store.showAirflowOverlay && !readonly && (
-            <g pointerEvents="none">
-              {deckAirflowLinks.map((af) => (
-                <polyline
-                  key={`af-${af.fromEclssId}-${af.toZoneId}`}
-                  points={af.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
-                  fill="none"
-                  stroke={af.stagnantRisk ? '#f43f5e' : '#22d3ee'}
-                  strokeWidth={af.stagnantRisk ? '2.4' : '1.9'}
-                  strokeOpacity="0.82"
-                  strokeDasharray="5 5"
-                  className="animate-egress-flow"
-                />
-              ))}
-            </g>
-          )}
-
-          {/* Corridor Layer: A* Emergency Egress Paths Overlay (Underneath module cards) */}
-          {(store.showEgressOverlay || readonly) && (
-            <g pointerEvents="none">
-              {deckShelterPaths.map((p) => (
-                <polyline
-                  key={`sh-${p.fromZoneId}`}
-                  points={p.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
-                  fill="none"
-                  stroke="#38bdf8"
-                  strokeWidth="2.1"
-                  strokeOpacity="0.68"
-                  strokeDasharray="6 6"
-                  className="animate-egress-flow"
-                />
-              ))}
-
-              {deckAirlockPaths.map((p) => (
-                <polyline
-                  key={`al-${p.fromZoneId}`}
-                  points={p.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
-                  fill="none"
-                  stroke="#10b981"
-                  strokeWidth="2.6"
-                  strokeOpacity="0.92"
-                  strokeDasharray="8 6"
-                  className="animate-egress-flow"
-                />
-              ))}
-            </g>
-          )}
-
-          {/* Placed Habitat Zones (Opaque base fill prevents corridor lines from crossing text) */}
-          {deckZones.map((z) => {
-            const cat = ZONE_CATALOG[z.type] ?? ZONE_CATALOG.stowage;
-            const isSelected = !readonly && store.selectedZoneId === z.id;
-            const isHighlighted = !readonly && store.highlightedZoneIds.includes(z.id);
-            const sev = zoneSeverityMap.get(z.id);
-            const isWaterContributor = waterShieldSet.has(z.id);
-            const isStagnant = stagnantSet.has(z.id);
-            const area = (z.width * z.height).toFixed(1);
-            const vol = (z.width * z.height * z.zHeight).toFixed(1);
-
-            const xPx = toPx(z.x);
-            const yPx = toPx(z.y);
-            const wPx = z.width * PX_PER_M;
-            const hPx = z.height * PX_PER_M;
-
-            const strokeColor = isSelected
-              ? '#22d3ee'
-              : isHighlighted
-                ? '#facc15'
-                : sev === 'CRITICAL'
-                  ? '#f43f5e'
-                  : sev === 'WARNING'
-                    ? '#f59e0b'
-                    : cat.accentColor;
-
-            const displayLabel = formatCadModuleLabel(z, wPx, cat.shortLabel);
-
-            return (
-              <g
-                key={z.id}
-                data-zone-id={z.id}
-                onPointerDown={(e) => handleZonePointerDown(e, z)}
-                className={readonly ? '' : z.locked ? 'cursor-pointer' : 'cursor-move'}
-              >
-                {/* Storm Shelter or Water-Wall Buffer Halo */}
-                {(z.type === 'storm_shelter' || isWaterContributor) && (
-                  <rect
-                    x={xPx - 3}
-                    y={yPx - 3}
-                    width={wPx + 6}
-                    height={hPx + 6}
-                    rx="6"
-                    fill="none"
-                    stroke="#38bdf8"
-                    strokeWidth={z.type === 'storm_shelter' ? '2.4' : '1.5'}
-                    strokeOpacity={z.type === 'storm_shelter' ? '0.5' : '0.35'}
-                    strokeDasharray="4 3"
+        {/* Background Acoustic Hazard Aura Circles */}
+        {(store.showHazardOverlay || readonly) && (
+          <g pointerEvents="none">
+            {report.acousticPairs
+              .filter((p) => p.violates)
+              .map((p) => {
+                const src = deckZones.find((z) => z.id === p.sourceId);
+                if (!src) return null;
+                const sx = toPx(src.x + src.width / 2);
+                const sy = toPx(src.y + src.height / 2);
+                return (
+                  <circle
+                    key={`ac-aura-${p.sourceId}-${p.targetId}`}
+                    cx={sx}
+                    cy={sy}
+                    r={2.2 * PX_PER_M}
+                    fill="#F43F5E"
+                    fillOpacity="0.06"
+                    stroke="#E11D48"
+                    strokeWidth="1"
+                    strokeDasharray="4 4"
+                    strokeOpacity="0.35"
                   />
-                )}
+                );
+              })}
+          </g>
+        )}
 
-                {/* Solid dark module substrate so corridor lines never bleed through text */}
-                <rect
-                  x={xPx}
-                  y={yPx}
-                  width={wPx}
-                  height={hPx}
-                  rx="4"
-                  fill="#0b1220"
-                  fillOpacity="0.93"
-                />
+        {/* Corridor Layer: ISS IMV Ventilation / CO2 Airflow Overlay */}
+        {store.showAirflowOverlay && !readonly && (
+          <g pointerEvents="none">
+            {deckAirflowLinks.map((af) => (
+              <polyline
+                key={`af-${af.fromEclssId}-${af.toZoneId}`}
+                points={af.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
+                fill="none"
+                stroke={af.stagnantRisk ? '#E11D48' : '#0284C7'}
+                strokeWidth={af.stagnantRisk ? '2.2' : '1.75'}
+                strokeOpacity="0.78"
+                strokeDasharray="5 5"
+                className="animate-egress-flow"
+              />
+            ))}
+          </g>
+        )}
 
-                <rect
-                  x={xPx}
-                  y={yPx}
-                  width={wPx}
-                  height={hPx}
-                  rx="4"
-                  fill={cat.color}
-                  fillOpacity={isSelected ? 0.36 : 0.25}
-                  stroke={strokeColor}
-                  strokeWidth={isSelected || isHighlighted ? 2.8 : sev ? 2.2 : 1.5}
-                />
+        {/* Corridor Layer: A* Emergency Egress Paths Overlay */}
+        {(store.showEgressOverlay || readonly) && (
+          <g pointerEvents="none" opacity={dragPreview ? 0.3 : 1}>
+            {deckShelterPaths.map((p) => (
+              <polyline
+                key={`sh-${p.fromZoneId}`}
+                points={p.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
+                fill="none"
+                stroke="#0284C7"
+                strokeWidth="1.9"
+                strokeOpacity="0.55"
+                strokeDasharray="6 6"
+                className="animate-egress-flow"
+              />
+            ))}
 
-                {/* Top accent bar */}
-                <rect
-                  x={xPx + 1}
-                  y={yPx + 1}
-                  width={Math.max(0, wPx - 2)}
-                  height="4.5"
-                  rx="2"
-                  fill={cat.color}
-                  fillOpacity="0.88"
-                />
+            {deckAirlockPaths.map((p) => (
+              <polyline
+                key={`al-${p.fromZoneId}`}
+                points={p.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
+                fill="none"
+                stroke="#059669"
+                strokeWidth="2.4"
+                strokeOpacity={activeRoute.isCustom ? '0.35' : '0.88'}
+                strokeDasharray="8 6"
+                className="animate-egress-flow"
+              />
+            ))}
+          </g>
+        )}
 
-                {/* Clipped Interior Label + Telemetry + Local-Vertical Chevron */}
-                <g clipPath={`url(#clip-${uid}-${z.id})`} pointerEvents="none">
-                  {/* Pinned/Locked indicator */}
-                  {z.locked && !compact && (
-                    <g transform={`translate(${xPx + 8}, ${yPx + 10})`}>
-                      <rect
-                        width="32"
-                        height="12"
-                        rx="2.5"
-                        fill="#0f172a"
-                        stroke="#38bdf8"
-                        strokeWidth="0.9"
-                      />
-                      <text
-                        x="16"
-                        y="8.5"
-                        textAnchor="middle"
-                        fill="#7dd3fc"
-                        fontSize="7.5"
-                        className="font-mono-telemetry font-bold"
-                      >
-                        PINNED
-                      </text>
-                    </g>
-                  )}
+        {/* Active Custom Point A → Point B Obstacle-Avoiding A* Walkthrough Path */}
+        {!readonly && !compact && activeRoute.isCustom && activeRoute.points.length >= 2 && (
+          <g pointerEvents="none" opacity={dragPreview ? 0.35 : 1}>
+            <polyline
+              points={activeRoute.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth="5.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeOpacity="0.85"
+            />
+            <polyline
+              points={activeRoute.points.map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`).join(' ')}
+              fill="none"
+              stroke={activeRoute.reachable ? '#059669' : '#E11D48'}
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray={activeRoute.reachable ? '9 5' : '4 4'}
+              className={activeRoute.reachable ? 'animate-egress-flow' : ''}
+            />
+          </g>
+        )}
 
-                  {/* Orientation direction chevron (top-right inside module) */}
-                  {!compact && wPx >= 72 && hPx >= 56 && (
-                    <g transform={`translate(${xPx + wPx - 12}, ${yPx + 14})`}>
-                      <polygon
-                        points={getChevronPoints(z.rotation)}
-                        fill={mission.gravity === '0g' && z.rotation !== 0 ? '#f59e0b' : '#e2e8f0'}
-                        fillOpacity="0.9"
-                      />
-                    </g>
-                  )}
-
-                  <text
-                    x={xPx + wPx / 2}
-                    y={hPx >= 64 ? yPx + hPx / 2 - 3 : yPx + hPx / 2 + 4}
-                    textAnchor="middle"
-                    fill="#f8fafc"
-                    fontSize={wPx < 98 ? '9.5' : '10.5'}
-                    fontWeight="700"
-                  >
-                    {displayLabel}
-                  </text>
-
-                  {hPx >= 64 && wPx >= 76 && (
+        {/* Faint Dashed Reference Ghost Outlines of Modules on Other Decks */}
+        {hull.decks > 1 && !compact && otherDeckZones.length > 0 && (
+          <g pointerEvents="none">
+            {otherDeckZones.map((oz) => {
+              const oCat = ZONE_CATALOG[oz.type] ?? ZONE_CATALOG.stowage;
+              const ox = toPx(oz.x);
+              const oy = toPx(oz.y);
+              const ow = oz.width * PX_PER_M;
+              const oh = oz.height * PX_PER_M;
+              return (
+                <g key={`ghost-${oz.id}`}>
+                  <rect
+                    x={ox}
+                    y={oy}
+                    width={ow}
+                    height={oh}
+                    rx="5"
+                    fill="#E2E8F0"
+                    fillOpacity="0.2"
+                    stroke="#94A3B8"
+                    strokeWidth="1.1"
+                    strokeDasharray="4 4"
+                    strokeOpacity="0.48"
+                  />
+                  {ow >= 64 && oh >= 36 && (
                     <text
-                      x={xPx + wPx / 2}
-                      y={yPx + hPx / 2 + 12}
-                      textAnchor="middle"
-                      fill="#cbd5e1"
-                      fontSize="9"
+                      x={ox + 7}
+                      y={oy + 13}
+                      fill="#64748B"
+                      fillOpacity="0.58"
+                      fontSize="8.5"
                       className="font-mono-telemetry"
                     >
-                      {compact ? `${area}m²` : `${area}m² • ${vol}m³`}
+                      D{oz.deck + 1}: {oCat.shortLabel}
                     </text>
                   )}
-
-                  {/* CO2 Stagnation badge when Airflow overlay active */}
-                  {store.showAirflowOverlay && isStagnant && !compact && (
-                    <g transform={`translate(${xPx + 6}, ${yPx + hPx - 18})`}>
-                      <rect
-                        width="52"
-                        height="13"
-                        rx="3"
-                        fill="#7f1d1d"
-                        stroke="#f87171"
-                        strokeWidth="0.8"
-                      />
-                      <text
-                        x="26"
-                        y="9.5"
-                        textAnchor="middle"
-                        fill="#fecaca"
-                        fontSize="8"
-                        className="font-mono-telemetry font-bold"
-                      >
-                        CO₂ RISK
-                      </text>
-                    </g>
-                  )}
                 </g>
+              );
+            })}
+          </g>
+        )}
 
-                {/* Touch-Friendly SE Resize Handle */}
-                {!readonly && !z.locked && (
-                  <g
-                    className="cursor-nwse-resize"
-                    onPointerDown={(e) => handleResizePointerDown(e, z)}
+        {/* 0.25m Grid Drop-Target Outline During Smooth 60fps Drag */}
+        {dragPreview && (
+          <rect
+            pointerEvents="none"
+            x={toPx(snapToGrid(dragPreview.x))}
+            y={toPx(snapToGrid(dragPreview.y))}
+            width={snapToGrid(dragPreview.width) * PX_PER_M}
+            height={snapToGrid(dragPreview.height) * PX_PER_M}
+            rx="5"
+            fill="none"
+            stroke={dragCollides ? '#E11D48' : '#0284C7'}
+            strokeWidth="1.4"
+            strokeDasharray="4 3"
+            strokeOpacity="0.65"
+          />
+        )}
+
+        {/* Placed Habitat Zones (Active Deck at 100% Full Opacity) */}
+        {deckZones.map((z) => {
+          const cat = ZONE_CATALOG[z.type] ?? ZONE_CATALOG.stowage;
+          const pastel = PASTEL_PALETTE[z.type] ?? PASTEL_PALETTE.stowage;
+          const isSelected = !readonly && store.selectedZoneId === z.id;
+          const isHighlighted = !readonly && store.highlightedZoneIds.includes(z.id);
+          const isBeingDragged = dragPreview?.zoneId === z.id;
+          const sev = zoneSeverityMap.get(z.id);
+          const isWaterContributor = waterShieldSet.has(z.id);
+          const isStagnant = stagnantSet.has(z.id);
+          const area = (z.width * z.height).toFixed(1);
+          const vol = (z.width * z.height * z.zHeight).toFixed(1);
+
+          const xPx = toPx(z.x);
+          const yPx = toPx(z.y);
+          const wPx = z.width * PX_PER_M;
+          const hPx = z.height * PX_PER_M;
+
+          const strokeColor =
+            isBeingDragged && dragCollides
+              ? '#E11D48'
+              : isSelected
+                ? '#0284C7'
+                : isHighlighted
+                  ? '#D97706'
+                  : sev === 'CRITICAL'
+                    ? '#E11D48'
+                    : sev === 'WARNING'
+                      ? '#D97706'
+                      : pastel.border;
+
+          const displayLabel = formatCadModuleLabel(z, wPx, cat.shortLabel);
+
+          return (
+            <g
+              key={z.id}
+              data-zone-id={z.id}
+              onPointerDown={(e) => handleZonePointerDown(e, z)}
+              className={readonly ? '' : z.locked ? 'cursor-pointer' : 'cursor-move'}
+            >
+              {/* Water-Wall / Storm Shelter Buffer Halo */}
+              {(z.type === 'storm_shelter' || isWaterContributor) && (
+                <rect
+                  x={xPx - 3}
+                  y={yPx - 3}
+                  width={wPx + 6}
+                  height={hPx + 6}
+                  rx="7"
+                  fill="none"
+                  stroke="#0284C7"
+                  strokeWidth={z.type === 'storm_shelter' ? '2' : '1.4'}
+                  strokeOpacity={z.type === 'storm_shelter' ? '0.45' : '0.3'}
+                  strokeDasharray="4 3"
+                />
+              )}
+
+              {/* Selection Ring */}
+              {isSelected && (
+                <rect
+                  x={xPx - 2.5}
+                  y={yPx - 2.5}
+                  width={wPx + 5}
+                  height={hPx + 5}
+                  rx="7"
+                  fill="none"
+                  stroke="#0284C7"
+                  strokeWidth="1.5"
+                  strokeOpacity="0.35"
+                />
+              )}
+
+              {/* Architectural Pastel Module Card */}
+              <rect
+                x={xPx}
+                y={yPx}
+                width={wPx}
+                height={hPx}
+                rx="5"
+                fill={isSelected ? pastel.selectedFill : pastel.fill}
+                stroke={strokeColor}
+                strokeWidth={isSelected || isHighlighted ? 2.4 : sev ? 2 : 1.35}
+              />
+
+              {/* Subtle Top Architectural Trim Bar */}
+              <rect
+                x={xPx + 1}
+                y={yPx + 1}
+                width={Math.max(0, wPx - 2)}
+                height="3.5"
+                rx="2"
+                fill={pastel.accent}
+                fillOpacity="0.72"
+              />
+
+              {/* Clipped Dark Charcoal Labels + Telemetry */}
+              <g clipPath={`url(#clip-${uid}-${z.id})`} pointerEvents="none">
+                {z.locked && !compact && (
+                  <g transform={`translate(${xPx + 7}, ${yPx + 9})`}>
+                    <rect
+                      width="34"
+                      height="12"
+                      rx="3"
+                      fill="#FFFFFF"
+                      stroke="#94A3B8"
+                      strokeWidth="0.9"
+                    />
+                    <text
+                      x="17"
+                      y="8.5"
+                      textAnchor="middle"
+                      fill="#334155"
+                      fontSize="7.5"
+                      className="font-mono-telemetry font-bold"
+                    >
+                      PINNED
+                    </text>
+                  </g>
+                )}
+
+                {!compact && wPx >= 72 && hPx >= 56 && (
+                  <g transform={`translate(${xPx + wPx - 12}, ${yPx + 13})`}>
+                    <polygon
+                      points={getChevronPoints(z.rotation)}
+                      fill={mission.gravity === '0g' && z.rotation !== 0 ? '#D97706' : '#475569'}
+                      fillOpacity="0.85"
+                    />
+                  </g>
+                )}
+
+                <text
+                  x={xPx + wPx / 2}
+                  y={hPx >= 64 ? yPx + hPx / 2 - 2.5 : yPx + hPx / 2 + 4}
+                  textAnchor="middle"
+                  fill="#0F172A"
+                  fontSize={wPx < 98 ? '9.5' : '10.5'}
+                  fontWeight="650"
+                >
+                  {displayLabel}
+                </text>
+
+                {hPx >= 64 && wPx >= 76 && (
+                  <text
+                    x={xPx + wPx / 2}
+                    y={yPx + hPx / 2 + 12}
+                    textAnchor="middle"
+                    fill="#475569"
+                    fontSize="9"
+                    className="font-mono-telemetry"
                   >
+                    {compact ? `${area}m²` : `${area}m² • ${vol}m³`}
+                  </text>
+                )}
+
+                {store.showAirflowOverlay && isStagnant && !compact && (
+                  <g transform={`translate(${xPx + 6}, ${yPx + hPx - 18})`}>
                     <rect
-                      x={xPx + wPx - 16}
-                      y={yPx + hPx - 16}
-                      width="16"
-                      height="16"
-                      fill="transparent"
+                      width="52"
+                      height="13"
+                      rx="3"
+                      fill="#FFF1F2"
+                      stroke="#E11D48"
+                      strokeWidth="0.9"
                     />
-                    <rect
-                      x={xPx + wPx - 10}
-                      y={yPx + hPx - 10}
-                      width="9"
-                      height="9"
-                      rx="2"
-                      fill={isSelected ? '#22d3ee' : '#94a3b8'}
-                      fillOpacity={isSelected ? 0.95 : 0.6}
-                    />
+                    <text
+                      x="26"
+                      y="9.5"
+                      textAnchor="middle"
+                      fill="#BE123C"
+                      fontSize="8"
+                      className="font-mono-telemetry font-bold"
+                    >
+                      CO₂ RISK
+                    </text>
                   </g>
                 )}
               </g>
-            );
-          })}
 
-          {/* Top Annotation Layer: Hazard Callout Connectors & Badges (Never clipped behind module cards) */}
-          {(store.showHazardOverlay || readonly) && (
-            <g pointerEvents="none">
-              {report.acousticPairs
-                .filter((p) => p.violates)
-                .map((p) => {
-                  const src = deckZones.find((z) => z.id === p.sourceId);
-                  const tgt = deckZones.find((z) => z.id === p.targetId);
-                  if (!src || !tgt) return null;
-                  const sx = toPx(src.x + src.width / 2);
-                  const sy = toPx(src.y + src.height / 2);
-                  const tx = toPx(tgt.x + tgt.width / 2);
-                  const ty = toPx(tgt.y + tgt.height / 2);
-                  const mx = (sx + tx) / 2;
-                  const my = (sy + ty) / 2;
-                  const badgeY = Math.abs(sy - ty) < 28 ? my - 27 : my - 8;
-                  return (
-                    <g key={`ac-fg-${p.sourceId}-${p.targetId}`}>
-                      <line
-                        x1={sx}
-                        y1={sy}
-                        x2={tx}
-                        y2={ty}
-                        stroke="#fb7185"
-                        strokeWidth="1.8"
-                        strokeDasharray="5 3"
-                        strokeOpacity="0.7"
-                      />
-                      {!compact && (
-                        <>
-                          <rect
-                            x={mx - 27}
-                            y={badgeY}
-                            width="54"
-                            height="16"
-                            rx="4"
-                            fill="#881337"
-                            stroke="#fb7185"
-                            strokeWidth="1"
-                          />
-                          <text
-                            x={mx}
-                            y={badgeY + 11}
-                            textAnchor="middle"
-                            fill="#ffe4e6"
-                            fontSize="8.5"
-                            className="font-mono-telemetry font-bold"
-                          >
-                            {p.receivedDba} dBA
-                          </text>
-                        </>
-                      )}
-                    </g>
-                  );
-                })}
+              {/* Subtle SE Resize Handle */}
+              {!readonly && !z.locked && (
+                <g
+                  className="cursor-nwse-resize"
+                  onPointerDown={(e) => handleResizePointerDown(e, z)}
+                >
+                  <rect
+                    x={xPx + wPx - 16}
+                    y={yPx + hPx - 16}
+                    width="16"
+                    height="16"
+                    fill="transparent"
+                  />
+                  <rect
+                    x={xPx + wPx - 10}
+                    y={yPx + hPx - 10}
+                    width="8"
+                    height="8"
+                    rx="2"
+                    fill={isSelected ? '#0284C7' : '#64748B'}
+                    fillOpacity={isSelected ? 0.9 : 0.45}
+                  />
+                </g>
+              )}
+            </g>
+          );
+        })}
 
-              {report.contaminationPairs
-                .filter((p) => p.violates)
-                .map((p) => {
-                  const hyg = deckZones.find((z) => z.id === p.hygieneId);
-                  const tgt = deckZones.find((z) => z.id === p.targetId);
-                  if (!hyg || !tgt) return null;
-                  const hx = toPx(hyg.x + hyg.width / 2);
-                  const hy = toPx(hyg.y + hyg.height / 2);
-                  const tx = toPx(tgt.x + tgt.width / 2);
-                  const ty = toPx(tgt.y + tgt.height / 2);
-                  const mx = (hx + tx) / 2;
-                  const my = (hy + ty) / 2;
-                  const badgeY = Math.abs(hy - ty) < 28 ? my + 17 : my - 8;
-                  return (
-                    <g key={`ct-fg-${p.hygieneId}-${p.targetId}`}>
-                      <line
-                        x1={hx}
-                        y1={hy}
-                        x2={tx}
-                        y2={ty}
-                        stroke="#fbbf24"
-                        strokeWidth="1.8"
-                        strokeDasharray="4 3"
-                        strokeOpacity="0.7"
-                      />
-                      {!compact && (
-                        <>
-                          <rect
-                            x={mx - 25}
-                            y={badgeY}
-                            width="50"
-                            height="16"
-                            rx="4"
-                            fill="#78350f"
-                            stroke="#fbbf24"
-                            strokeWidth="1"
-                          />
-                          <text
-                            x={mx}
-                            y={badgeY + 11}
-                            textAnchor="middle"
-                            fill="#fef3c7"
-                            fontSize="8.5"
-                            className="font-mono-telemetry font-bold"
-                          >
-                            {p.distanceM.toFixed(1)}m!
-                          </text>
-                        </>
-                      )}
-                    </g>
-                  );
-                })}
-
-              {!compact &&
-                mission.gravity === '0g' &&
-                deckZones
-                  .filter((z) => z.rotation !== 0 && ZONE_CATALOG[z.type]?.isOccupied)
-                  .map((z) => {
-                    const zx = toPx(z.x) + 6;
-                    const zy = toPx(z.y) + 8;
-                    return (
-                      <g key={`oc-badge-${z.id}`} transform={`translate(${zx}, ${zy})`}>
+        {/* Top Annotation Layer: Clean Light-Studio Hazard Callout Pills */}
+        {(store.showHazardOverlay || readonly) && (
+          <g pointerEvents="none">
+            {report.acousticPairs
+              .filter((p) => p.violates)
+              .map((p) => {
+                const src = deckZones.find((z) => z.id === p.sourceId);
+                const tgt = deckZones.find((z) => z.id === p.targetId);
+                if (!src || !tgt) return null;
+                const sx = toPx(src.x + src.width / 2);
+                const sy = toPx(src.y + src.height / 2);
+                const tx = toPx(tgt.x + tgt.width / 2);
+                const ty = toPx(tgt.y + tgt.height / 2);
+                const mx = (sx + tx) / 2;
+                const my = (sy + ty) / 2;
+                const badgeY = Math.abs(sy - ty) < 28 ? my - 27 : my - 8;
+                return (
+                  <g key={`ac-fg-${p.sourceId}-${p.targetId}`}>
+                    <line
+                      x1={sx}
+                      y1={sy}
+                      x2={tx}
+                      y2={ty}
+                      stroke="#E11D48"
+                      strokeWidth="1.6"
+                      strokeDasharray="5 3"
+                      strokeOpacity="0.65"
+                    />
+                    {!compact && (
+                      <>
                         <rect
-                          width="46"
-                          height="13"
-                          rx="3"
-                          fill="#3b0764"
-                          stroke="#c084fc"
-                          strokeWidth="0.9"
+                          x={mx - 27}
+                          y={badgeY}
+                          width="54"
+                          height="16"
+                          rx="4"
+                          fill="#FFF1F2"
+                          stroke="#FB7185"
+                          strokeWidth="1"
                         />
                         <text
-                          x="23"
-                          y="9.5"
+                          x={mx}
+                          y={badgeY + 11}
                           textAnchor="middle"
-                          fill="#f3e8ff"
-                          fontSize="8"
+                          fill="#9F1239"
+                          fontSize="8.5"
                           className="font-mono-telemetry font-bold"
                         >
-                          Δ{z.rotation}° 0g
+                          {p.receivedDba} dBA
                         </text>
-                      </g>
-                    );
-                  })}
-            </g>
-          )}
+                      </>
+                    )}
+                  </g>
+                );
+              })}
 
-          {/* Perimeter Hatch Nodes & Bottleneck Pinch-Points (On top of module borders) */}
-          {(store.showEgressOverlay || readonly) && (
-            <g pointerEvents="none">
-              {!compact &&
-                deckAirlockPaths.map((p) => {
-                  const startPt = p.points[0];
-                  const endPt = p.points[p.points.length - 1];
+            {report.contaminationPairs
+              .filter((p) => p.violates)
+              .map((p) => {
+                const hyg = deckZones.find((z) => z.id === p.hygieneId);
+                const tgt = deckZones.find((z) => z.id === p.targetId);
+                if (!hyg || !tgt) return null;
+                const hx = toPx(hyg.x + hyg.width / 2);
+                const hy = toPx(hyg.y + hyg.height / 2);
+                const tx = toPx(tgt.x + tgt.width / 2);
+                const ty = toPx(tgt.y + tgt.height / 2);
+                const mx = (hx + tx) / 2;
+                const my = (hy + ty) / 2;
+                const badgeY = Math.abs(hy - ty) < 28 ? my + 17 : my - 8;
+                return (
+                  <g key={`ct-fg-${p.hygieneId}-${p.targetId}`}>
+                    <line
+                      x1={hx}
+                      y1={hy}
+                      x2={tx}
+                      y2={ty}
+                      stroke="#D97706"
+                      strokeWidth="1.6"
+                      strokeDasharray="4 3"
+                      strokeOpacity="0.7"
+                    />
+                    {!compact && (
+                      <>
+                        <rect
+                          x={mx - 25}
+                          y={badgeY}
+                          width="50"
+                          height="16"
+                          rx="4"
+                          fill="#FFFBEB"
+                          stroke="#FBBF24"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={mx}
+                          y={badgeY + 11}
+                          textAnchor="middle"
+                          fill="#92400E"
+                          fontSize="8.5"
+                          className="font-mono-telemetry font-bold"
+                        >
+                          {p.distanceM.toFixed(1)}m!
+                        </text>
+                      </>
+                    )}
+                  </g>
+                );
+              })}
+
+            {!compact &&
+              mission.gravity === '0g' &&
+              deckZones
+                .filter((z) => z.rotation !== 0 && ZONE_CATALOG[z.type]?.isOccupied)
+                .map((z) => {
+                  const zx = toPx(z.x) + 6;
+                  const zy = toPx(z.y) + 8;
                   return (
-                    <g key={`door-${p.fromZoneId}`}>
-                      <circle
-                        cx={toPx(startPt.x)}
-                        cy={toPx(startPt.y)}
-                        r="3"
-                        fill="#10b981"
-                        stroke="#064e3b"
-                        strokeWidth="1"
+                    <g key={`oc-badge-${z.id}`} transform={`translate(${zx}, ${zy})`}>
+                      <rect
+                        width="46"
+                        height="13"
+                        rx="3"
+                        fill="#FAF5FF"
+                        stroke="#C084FC"
+                        strokeWidth="0.9"
                       />
-                      <circle
-                        cx={toPx(endPt.x)}
-                        cy={toPx(endPt.y)}
-                        r="3.5"
-                        fill="#34d399"
-                        stroke="#064e3b"
-                        strokeWidth="1"
-                      />
+                      <text
+                        x="23"
+                        y="9.5"
+                        textAnchor="middle"
+                        fill="#6B21A8"
+                        fontSize="8"
+                        className="font-mono-telemetry font-bold"
+                      >
+                        Δ{z.rotation}° 0g
+                      </text>
                     </g>
                   );
                 })}
+          </g>
+        )}
 
-              {!compact &&
-                deckBottlenecks.map((b, i) => (
-                  <g key={`bn-${i}`} transform={`translate(${toPx(b.x)}, ${toPx(b.y)})`}>
-                    <polygon
-                      points="0,-8 8,0 0,8 -8,0"
-                      fill="#f59e0b"
-                      stroke="#fef3c7"
-                      strokeWidth="1.4"
+        {/* Perimeter Doorway Hatch Nodes & Bottleneck Pinch-Points */}
+        {(store.showEgressOverlay || readonly) && (
+          <g pointerEvents="none">
+            {!compact &&
+              deckAirlockPaths.map((p) => {
+                const startPt = p.points[0];
+                const endPt = p.points[p.points.length - 1];
+                return (
+                  <g key={`door-${p.fromZoneId}`}>
+                    <circle
+                      cx={toPx(startPt.x)}
+                      cy={toPx(startPt.y)}
+                      r="3"
+                      fill="#10B981"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.2"
                     />
-                    <text y="3.5" textAnchor="middle" fill="#090D16" fontSize="9.5" fontWeight="800">
-                      !
-                    </text>
+                    <circle
+                      cx={toPx(endPt.x)}
+                      cy={toPx(endPt.y)}
+                      r="3.5"
+                      fill="#059669"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.2"
+                    />
                   </g>
-                ))}
-            </g>
-          )}
+                );
+              })}
 
-          {/* Live Synchronized 2D Astronaut Crew-Eye Position & 64° FOV Radar Cone */}
-          {crewEyePose && crewEyePose.active && crewEyePose.deck === activeDeck && !compact && (
-            <g
-              pointerEvents="none"
-              transform={`translate(${toPx(crewEyePose.x)}, ${toPx(crewEyePose.y)}) rotate(${crewEyePose.angleDeg})`}
-            >
-              <polygon
-                points="0,0 58,-34 58,34"
-                fill="#38bdf8"
-                fillOpacity="0.22"
-                stroke="#38bdf8"
-                strokeWidth="1"
-                strokeOpacity="0.55"
-              />
-              <circle r="6" fill="#0284c7" stroke="#e0f2fe" strokeWidth="1.8" />
-              <circle cx="3" cy="0" r="1.8" fill="#ffffff" />
-            </g>
-          )}
-        </svg>
-      </div>
+            {!compact &&
+              deckBottlenecks.map((b, i) => (
+                <g key={`bn-${i}`} transform={`translate(${toPx(b.x)}, ${toPx(b.y)})`}>
+                  <polygon
+                    points="0,-8 8,0 0,8 -8,0"
+                    fill="#F59E0B"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.4"
+                  />
+                  <text y="3.5" textAnchor="middle" fill="#FFFFFF" fontSize="9.5" fontWeight="800">
+                    !
+                  </text>
+                </g>
+              ))}
+          </g>
+        )}
 
-      {/* Docked Selected Module Property Strip */}
+        {/* Green "A (Start)" & Coral "B (Destination)" Walkthrough Pins */}
+        {!readonly && !compact && (
+          <g pointerEvents="none">
+            {/* Green A (Start) Pin */}
+            <g transform={`translate(${toPx(activeRoute.pointA.x)}, ${toPx(activeRoute.pointA.y)})`}>
+              {store.walkPointA !== null && (
+                <circle
+                  r="12"
+                  fill="#10B981"
+                  fillOpacity="0.16"
+                  stroke="#059669"
+                  strokeWidth="1"
+                  strokeOpacity="0.45"
+                />
+              )}
+              <circle r="8.5" fill="#059669" stroke="#FFFFFF" strokeWidth="2" />
+              <text
+                y="3.3"
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="9.5"
+                fontWeight="800"
+                className="font-mono-telemetry"
+              >
+                A
+              </text>
+            </g>
+
+            {/* Coral B (Destination) Pin */}
+            <g transform={`translate(${toPx(activeRoute.pointB.x)}, ${toPx(activeRoute.pointB.y)})`}>
+              {store.walkPointB !== null && (
+                <circle
+                  r="12"
+                  fill="#F43F5E"
+                  fillOpacity="0.16"
+                  stroke="#E11D48"
+                  strokeWidth="1"
+                  strokeOpacity="0.45"
+                />
+              )}
+              <circle r="8.5" fill="#F43F5E" stroke="#FFFFFF" strokeWidth="2" />
+              <text
+                y="3.3"
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="9.5"
+                fontWeight="800"
+                className="font-mono-telemetry"
+              >
+                B
+              </text>
+            </g>
+          </g>
+        )}
+
+        {/* Live Synchronized 2D Astronaut Crew-Eye Position & 64° FOV Radar Cone */}
+        {crewEyePose && crewEyePose.active && crewEyePose.deck === activeDeck && !compact && (
+          <g
+            pointerEvents="none"
+            transform={`translate(${toPx(crewEyePose.x)}, ${toPx(crewEyePose.y)}) rotate(${crewEyePose.angleDeg})`}
+          >
+            <polygon
+              points="0,0 56,-32 56,32"
+              fill="#0284C7"
+              fillOpacity="0.18"
+              stroke="#0284C7"
+              strokeWidth="1"
+              strokeOpacity="0.5"
+            />
+            <circle r="6" fill="#0284C7" stroke="#FFFFFF" strokeWidth="2" />
+            <circle cx="3" cy="0" r="1.8" fill="#FFFFFF" />
+          </g>
+        )}
+      </svg>
+
+      {/* Subtle Top-Left A/B Pin Interaction Hint */}
+      {!selectedZone && hull.decks <= 1 && !readonly && !compact && (
+        <div className="hidden xl:inline-flex absolute top-3 left-3 z-10 frosted-pill rounded-full px-2.5 py-1 items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] pointer-events-none">
+          <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-emerald-600 text-white text-[8.5px] font-bold font-mono-telemetry">
+            A
+          </span>
+          <span>Right-click start</span>
+          <span className="text-[var(--border-strong)]">•</span>
+          <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-500 text-white text-[8.5px] font-bold font-mono-telemetry">
+            B
+          </span>
+          <span>Click floor dest</span>
+        </div>
+      )}
+
+      {/* Multi-Deck 2D Canvas Header Switcher ("Deck 1 (Lower) | Deck 2 (Mid) | Deck 3 (Upper)") */}
+      {hull.decks > 1 && !readonly && !compact && (
+        <div
+          role="tablist"
+          aria-label="2D Habitat Deck Switcher"
+          className="absolute top-12 lg:top-3 left-1/2 -translate-x-1/2 z-20 frosted-pill rounded-full p-1 flex items-center gap-1 text-xs whitespace-nowrap max-w-[95vw]"
+        >
+          {Array.from({ length: hull.decks }).map((_, d) => {
+            const countOnDeck = zones.filter((z) => z.deck === d).length;
+            const isAct = activeDeck === d;
+            return (
+              <button
+                key={d}
+                type="button"
+                role="tab"
+                aria-selected={isAct}
+                onClick={() => store.setActiveDeck(d)}
+                className={`px-3 py-1 rounded-full text-xs font-medium inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isAct
+                    ? 'bg-sky-600 text-white font-semibold shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <span>{formatDeckLabel(d, hull.decks)}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-telemetry ${
+                    isAct ? 'bg-white/22 text-white' : 'bg-slate-200/85 text-slate-700'
+                  }`}
+                >
+                  {countOnDeck}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Top-Center Contextual Selected Module Frosted Pill (+ Deck 1/2/3 Mover) */}
       {selectedZone && selectedCat && !readonly && !compact && (
-        <div className="shrink-0 bg-[var(--surface-panel)] border-t border-[var(--border-strong)] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
+        <div
+          className={`absolute ${
+            hull.decks > 1 ? 'top-24 lg:top-13' : 'top-12 lg:top-3'
+          } left-1/2 -translate-x-1/2 z-20 frosted-pill rounded-full px-3 py-1 flex items-center gap-2 text-xs whitespace-nowrap max-w-[95vw] overflow-x-auto`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
             <span
-              className="w-2.5 h-2.5 rounded-xs shrink-0"
+              className="w-2.5 h-2.5 rounded-full shrink-0"
               style={{ backgroundColor: selectedCat.color }}
             />
-            <span className="font-semibold text-[var(--text-primary)] truncate max-w-[165px]">
+            <span className="font-semibold text-[var(--text-primary)] truncate max-w-[130px]">
               {selectedZone.label}
             </span>
-            <span className="text-[11px] font-mono-telemetry text-[var(--text-secondary)]">
-              ({selectedZone.x.toFixed(2)}, {selectedZone.y.toFixed(2)}) •{' '}
+            <span className="hidden sm:inline text-[11px] font-mono-telemetry text-[var(--text-muted)]">
               {selectedZone.width.toFixed(2)}×{selectedZone.height.toFixed(2)}m •{' '}
               {selectedZone.rotation}°
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="h-3.5 w-px bg-[var(--border-subtle)] shrink-0" />
+
+          {hull.decks > 1 && (
+            <>
+              <div
+                role="group"
+                aria-label="Move Selected Room to Deck"
+                className="inline-flex items-center gap-0.5 bg-slate-900/6 rounded-full px-1.5 py-0.5 shrink-0"
+              >
+                <span className="text-[10.5px] font-medium text-[var(--text-muted)] px-1">
+                  Deck:
+                </span>
+                {Array.from({ length: hull.decks }).map((_, d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    disabled={Boolean(selectedZone.locked)}
+                    onClick={() => store.moveZoneToDeck(selectedZone.id, d)}
+                    title={`Move ${selectedZone.label} to ${formatDeckLabel(d, hull.decks)}`}
+                    className={`px-1.5 py-0.2 rounded-full text-[10.5px] font-mono-telemetry font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                      selectedZone.deck === d
+                        ? 'bg-sky-600 text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-white hover:text-sky-700'
+                    }`}
+                  >
+                    {d + 1}
+                  </button>
+                ))}
+              </div>
+              <div className="h-3.5 w-px bg-[var(--border-subtle)] shrink-0" />
+            </>
+          )}
+
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => store.toggleZoneLock(selectedZone.id)}
               aria-pressed={Boolean(selectedZone.locked)}
-              title={
+              title={selectedZone.locked ? 'Unlock module' : 'Pin module position'}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
                 selectedZone.locked
-                  ? 'Unlock module position & allow Auto-Optimize movement'
-                  : 'Pin module position during drag & Auto-Optimize'
-              }
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border cursor-pointer transition-colors ${
-                selectedZone.locked
-                  ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
-                  : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'bg-sky-100 text-sky-900'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
               {selectedZone.locked ? (
@@ -1212,7 +1536,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
               type="button"
               disabled={Boolean(selectedZone.locked)}
               onClick={() => store.rotateZone(selectedZone.id)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] text-cyan-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer transition-colors"
               title="Rotate 90° (R)"
             >
               <RotateCw className="w-3 h-3" />
@@ -1222,24 +1546,160 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
             <button
               type="button"
               onClick={() => store.duplicateZone(selectedZone.id)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
               title="Duplicate Module"
             >
               <Copy className="w-3 h-3" />
-              <span className="hidden sm:inline">Duplicate</span>
+              <span className="hidden md:inline">Duplicate</span>
             </button>
 
             <button
               type="button"
               disabled={Boolean(selectedZone.locked)}
               onClick={() => store.deleteZone(selectedZone.id)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] text-rose-200 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-35 cursor-pointer transition-colors"
               title="Delete Module (Del)"
             >
               <Trash2 className="w-3 h-3" />
               <span>Delete</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Floating "Reset A/B • Default Egress" Chip when Custom Walkthrough Points are Active */}
+      {!compact && !readonly && activeRoute.isCustom && (
+        <div className="absolute bottom-12 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-2.5 py-1 flex items-center gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1 font-mono-telemetry font-semibold text-emerald-800">
+            <span>A→B</span>
+            <span>{activeRoute.distanceM.toFixed(1)}m</span>
+          </span>
+          <span className="h-3 w-px bg-[var(--border-subtle)]" />
+          <button
+            type="button"
+            onClick={store.resetWalkPoints}
+            className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] hover:text-sky-700 cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reset A/B • Default Egress</span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom-Center Floating "Egress | Airflow | Hazards" Pill (+ Multi-Deck Selector) */}
+      {!compact && !readonly && (
+        <div className="absolute bottom-3 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5 sm:gap-1">
+          {hull.decks > 1 && (
+            <>
+              <div role="group" aria-label="Deck Selector" className="flex items-center gap-0.5">
+                {Array.from({ length: hull.decks }).map((_, d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => store.setActiveDeck(d)}
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-mono-telemetry transition-colors cursor-pointer ${
+                      activeDeck === d
+                        ? 'bg-sky-600 text-white font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    D{d + 1}
+                  </button>
+                ))}
+              </div>
+              <div className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5" />
+            </>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={store.showEgressOverlay}
+            onClick={store.toggleEgressOverlay}
+            className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+              store.showEgressOverlay
+                ? 'bg-emerald-600/12 text-emerald-800 font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <Route className="w-3 h-3" />
+            <span>Egress</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={store.showAirflowOverlay}
+            onClick={store.toggleAirflowOverlay}
+            className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+              store.showAirflowOverlay
+                ? 'bg-sky-600/12 text-sky-800 font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <Wind className="w-3 h-3" />
+            <span>Airflow</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={store.showHazardOverlay}
+            onClick={store.toggleHazardOverlay}
+            className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+              store.showHazardOverlay
+                ? 'bg-rose-600/12 text-rose-800 font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span>Hazards</span>
+          </button>
+        </div>
+      )}
+
+      {/* Bottom-Left Compact Zoom Pill (keeps bottom-right clear for Live 3D Corner PiP) */}
+      {!compact && !readonly && (
+        <div className="hidden sm:flex absolute bottom-3 left-3 z-10 frosted-pill rounded-full px-1.5 py-1 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.55, Number((z * 0.85).toFixed(2))))}
+            className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            title="Zoom Out"
+            aria-label="Zoom Out"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-telemetry font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            title="Reset Zoom & Pan"
+            aria-label="Reset View"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(2.8, Number((z * 1.15).toFixed(2))))}
+            className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            title="Zoom In"
+            aria-label="Zoom In"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            title="Fit Hull to Screen"
+            aria-label="Fit Hull"
+          >
+            <Maximize2 className="w-3 h-3" />
+          </button>
         </div>
       )}
     </div>

@@ -6,7 +6,7 @@ import {
   CheckCircle2,
   Droplets,
   Flame,
-  Layers,
+  Footprints,
   Radio,
   RefreshCw,
   ShieldAlert,
@@ -79,7 +79,7 @@ const LogSparkline: React.FC<LogSparklineProps> = ({
   const dotIdx = inspectedPt ? hoverIdx! : Math.max(0, series.length - 1);
 
   return (
-    <div className="bg-[var(--surface-panel)] border border-[var(--border-subtle)] rounded-xl p-3">
+    <div className="bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs p-3.5">
       <div className="flex items-center justify-between gap-2 mb-1.5">
         <span className="text-xs font-semibold text-[var(--text-primary)]">{title}</span>
         <span className="text-[11px] font-mono-telemetry text-[var(--text-secondary)]">
@@ -107,7 +107,7 @@ const LogSparkline: React.FC<LogSparklineProps> = ({
                 stroke={t.color}
                 strokeWidth="1"
                 strokeDasharray="4 4"
-                strokeOpacity="0.48"
+                strokeOpacity="0.45"
               />
               <text
                 x={padL - 6}
@@ -115,7 +115,7 @@ const LogSparkline: React.FC<LogSparklineProps> = ({
                 textAnchor="end"
                 fill={t.color}
                 fontSize="9"
-                className="font-mono-telemetry"
+                className="font-mono-telemetry font-semibold"
               >
                 {t.label}
               </text>
@@ -123,7 +123,7 @@ const LogSparkline: React.FC<LogSparklineProps> = ({
           );
         })}
 
-        {areaPath && <path d={areaPath} fill={color} fillOpacity="0.14" />}
+        {areaPath && <path d={areaPath} fill={color} fillOpacity="0.12" />}
         {pts.length > 1 && (
           <polyline
             points={pts.join(' ')}
@@ -140,7 +140,7 @@ const LogSparkline: React.FC<LogSparklineProps> = ({
             y1={padT}
             x2={toX(dotIdx)}
             y2={H - padB}
-            stroke="#94a3b8"
+            stroke="#64748B"
             strokeWidth="1"
             strokeDasharray="2 2"
           />
@@ -152,19 +152,19 @@ const LogSparkline: React.FC<LogSparklineProps> = ({
             cy={toY(series[dotIdx].value)}
             r={inspectedPt ? '5' : '4'}
             fill={color}
-            stroke="#080c14"
-            strokeWidth="1.5"
+            stroke="#FFFFFF"
+            strokeWidth="2"
           />
         )}
 
-        <text x={padL} y={H - 3} fill="#94a3b8" fontSize="9" className="font-mono-telemetry">
+        <text x={padL} y={H - 3} fill="#526277" fontSize="9" className="font-mono-telemetry">
           T-24h
         </text>
         <text
           x={W - padR}
           y={H - 3}
           textAnchor="end"
-          fill="#94a3b8"
+          fill="#526277"
           fontSize="9"
           className="font-mono-telemetry"
         >
@@ -184,41 +184,41 @@ export const SolarStormView: React.FC = () => {
     lightingMode,
     fetchLiveWeather,
     selectWeatherPreset,
-    setActiveView,
+    setViewportMode,
   } = useHabitatStore();
 
   const isLive = weather.source === 'LIVE_NOAA_GOES';
 
   const verdictStyle =
     stormStress.verdict === 'PASS'
-      ? 'border-emerald-500/45 bg-emerald-950/25 text-emerald-200'
+      ? 'border-emerald-200 bg-emerald-50/85 text-emerald-950'
       : stormStress.verdict === 'MARGINAL'
-        ? 'border-amber-500/45 bg-amber-950/25 text-amber-200'
-        : 'border-rose-500/45 bg-rose-950/25 text-rose-200';
+        ? 'border-amber-200 bg-amber-50/85 text-amber-950'
+        : 'border-rose-200 bg-rose-50/85 text-rose-950';
 
   const dosePct = Math.min(100, (stormStress.shieldedDoseMsv / stormStress.acuteLimitMsv) * 100);
   const doseBarColor =
     stormStress.shieldedDoseMsv <= stormStress.acuteLimitMsv * 0.65
-      ? 'bg-emerald-400'
+      ? 'bg-emerald-500'
       : stormStress.shieldedDoseMsv <= stormStress.acuteLimitMsv
-        ? 'bg-amber-400'
-        : 'bg-rose-400';
+        ? 'bg-amber-500'
+        : 'bg-rose-500';
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-[var(--surface-canvas)] p-4 space-y-4">
       {/* Header + Live / Preset Controls */}
-      <div className="bg-[var(--surface-panel)] border border-[var(--border-subtle)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <Flame className="w-4.5 h-4.5 text-amber-400" />
+            <Flame className="w-4 h-4 text-amber-600" />
             <h2 className="text-sm font-bold text-[var(--text-primary)] text-balance">
               NOAA GOES Solar-Flare Storm-Shelter Stress Test
             </h2>
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono-telemetry font-bold border ${
                 isLive
-                  ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40'
-                  : 'bg-amber-500/15 text-amber-200 border-amber-500/40'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'
               }`}
             >
               <Radio className="w-3 h-3" />
@@ -226,9 +226,12 @@ export const SolarStormView: React.FC = () => {
             </span>
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
-            Active Flux: <span className="text-[var(--text-primary)] font-medium">{weather.label}</span> • 3D
-            Lighting:{' '}
-            <span className="font-mono-telemetry uppercase text-rose-300">{lightingMode}</span>
+            Active Flux:{' '}
+            <span className="text-[var(--text-primary)] font-medium">{weather.label}</span> • 3D
+            Cabin Lighting:{' '}
+            <span className="font-mono-telemetry uppercase text-rose-700 font-semibold">
+              {lightingMode}
+            </span>
           </p>
         </div>
 
@@ -237,7 +240,7 @@ export const SolarStormView: React.FC = () => {
             type="button"
             onClick={() => fetchLiveWeather()}
             disabled={weatherLoading}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-medium cursor-pointer disabled:opacity-50"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-medium cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${weatherLoading ? 'animate-spin' : ''}`} />
             {weatherLoading ? 'Fetching…' : 'Fetch Live GOES'}
@@ -257,10 +260,10 @@ export const SolarStormView: React.FC = () => {
               className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 weather.presetId === preset.id
                   ? preset.id === 'extreme_x10'
-                    ? 'bg-rose-500/20 text-rose-200 border-rose-500/50'
+                    ? 'bg-rose-600 text-white border-rose-700'
                     : preset.id === 'moderate_m5'
-                      ? 'bg-amber-500/20 text-amber-200 border-amber-500/50'
-                      : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50'
+                      ? 'bg-amber-500 text-slate-950 border-amber-600 font-semibold'
+                      : 'bg-emerald-600 text-white border-emerald-700'
                   : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -270,22 +273,22 @@ export const SolarStormView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setActiveView('studio')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] cursor-pointer"
+            onClick={() => setViewportMode('3d')}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--text-primary)] hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
           >
-            <Layers className="w-3.5 h-3.5 text-sky-300" />
+            <Footprints className="w-3.5 h-3.5" />
             Inspect 3D Alert
           </button>
         </div>
       </div>
 
-      {/* Unified Architectural Telemetry Strip (Replaces uniform small card boxes) */}
-      <div className="bg-[var(--surface-panel)] border border-[var(--border-subtle)] rounded-xl grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
-        <div className="p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+      {/* Unified Architectural Telemetry Strip */}
+      <div className="bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-subtle)]">
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">
             GOES X-Ray (0.1–0.8 nm)
           </div>
-          <div className="text-lg font-bold font-mono-telemetry text-amber-300 mt-1">
+          <div className="text-lg font-bold font-mono-telemetry text-amber-700 mt-1">
             {weather.xrayClass}
           </div>
           <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
@@ -293,11 +296,11 @@ export const SolarStormView: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">
             Protons (≥10 MeV)
           </div>
-          <div className="text-lg font-bold font-mono-telemetry text-rose-300 mt-1">
+          <div className="text-lg font-bold font-mono-telemetry text-rose-700 mt-1">
             {weather.protonFluxPfu.toLocaleString()} pfu
           </div>
           <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
@@ -305,11 +308,11 @@ export const SolarStormView: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">
             Shelter Transit vs Window
           </div>
-          <div className="text-lg font-bold font-mono-telemetry text-cyan-300 mt-1">
+          <div className="text-lg font-bold font-mono-telemetry text-sky-800 mt-1">
             {stormStress.allCrewReachable ? `${stormStress.worstTransitSec}s` : 'BLOCKED'}
           </div>
           <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
@@ -317,34 +320,34 @@ export const SolarStormView: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
-            <Droplets className="w-3 h-3 text-sky-300" />
+        <div className="p-3.5">
+          <div className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1">
+            <Droplets className="w-3 h-3 text-sky-700" />
             <span>TransHab Water-Wall</span>
           </div>
-          <div className="text-lg font-bold font-mono-telemetry text-sky-300 mt-1">
+          <div className="text-lg font-bold font-mono-telemetry text-sky-700 mt-1">
             +{stormStress.waterWallBonusGcm2} g/cm²
           </div>
-          <div className="text-[11px] font-mono-telemetry text-emerald-300 mt-0.5">
+          <div className="text-[11px] font-mono-telemetry text-emerald-700 font-medium mt-0.5">
             Saves {stormStress.doseReductionFromWaterWallMsv} mSv
           </div>
         </div>
 
-        <div className="p-3 col-span-2 lg:col-span-1">
-          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+        <div className="p-3.5 col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
             <span>Projected Crew Dose</span>
             <span className="font-mono-telemetry">{Math.round(dosePct)}%</span>
           </div>
           <div
             className={`text-lg font-bold font-mono-telemetry mt-1 ${
               stormStress.shieldedDoseMsv <= stormStress.acuteLimitMsv
-                ? 'text-emerald-300'
-                : 'text-rose-300'
+                ? 'text-emerald-700'
+                : 'text-rose-700'
             }`}
           >
             {stormStress.shieldedDoseMsv} mSv
           </div>
-          <div className="w-full h-1.5 rounded-full bg-[var(--surface-canvas)] overflow-hidden mt-1.5 border border-[var(--border-subtle)]">
+          <div className="w-full h-1.5 rounded-full bg-[var(--surface-elevated)] overflow-hidden mt-1.5 border border-[var(--border-subtle)]">
             <div style={{ width: `${dosePct}%` }} className={`h-full ${doseBarColor}`} />
           </div>
           <div className="text-[10px] font-mono-telemetry text-[var(--text-secondary)] mt-1">
@@ -354,20 +357,20 @@ export const SolarStormView: React.FC = () => {
       </div>
 
       {/* Interactive Dual Log-Scale GOES Sparklines */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <LogSparkline
           title="GOES Primary X-Ray Flux (24h)"
           unit="Hover to inspect W/m² (log10)"
           series={weather.xraySeries}
           minLog={-8}
           maxLog={-2.5}
-          color="#f59e0b"
+          color="#D97706"
           formatValue={(v) => `${v.toExponential(2)} W/m²`}
           thresholds={[
-            { logVal: -7, label: 'B', color: '#94a3b8' },
-            { logVal: -6, label: 'C', color: '#38bdf8' },
-            { logVal: -5, label: 'M', color: '#f59e0b' },
-            { logVal: -4, label: 'X', color: '#f43f5e' },
+            { logVal: -7, label: 'B', color: '#64748B' },
+            { logVal: -6, label: 'C', color: '#0284C7' },
+            { logVal: -5, label: 'M', color: '#D97706' },
+            { logVal: -4, label: 'X', color: '#E11D48' },
           ]}
         />
         <LogSparkline
@@ -376,26 +379,26 @@ export const SolarStormView: React.FC = () => {
           series={weather.protonSeries}
           minLog={-1}
           maxLog={5}
-          color="#f43f5e"
+          color="#E11D48"
           formatValue={(v) => `${v.toFixed(1)} pfu`}
           thresholds={[
-            { logVal: 1, label: 'S1', color: '#38bdf8' },
-            { logVal: 2, label: 'S2', color: '#f59e0b' },
-            { logVal: 3, label: 'S3', color: '#fb923c' },
-            { logVal: 4, label: 'S4', color: '#f43f5e' },
+            { logVal: 1, label: 'S1', color: '#0284C7' },
+            { logVal: 2, label: 'S2', color: '#D97706' },
+            { logVal: 3, label: 'S3', color: '#EA580C' },
+            { logVal: 4, label: 'S4', color: '#E11D48' },
           ]}
         />
       </div>
 
       {/* Storm Shelter Survivability Verdict Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className={`rounded-xl border p-4 flex flex-col justify-between ${verdictStyle}`}>
           <div>
-            <div className="flex items-center gap-2 text-xs font-mono-telemetry uppercase tracking-wider">
+            <div className="flex items-center gap-2 text-xs font-semibold">
               {stormStress.verdict === 'PASS' ? (
-                <ShieldCheck className="w-5 h-5" />
+                <ShieldCheck className="w-5 h-5 text-emerald-700" />
               ) : (
-                <ShieldAlert className="w-5 h-5" />
+                <ShieldAlert className="w-5 h-5 text-rose-700" />
               )}
               <span>Crew Survivability Verdict</span>
             </div>
@@ -408,13 +411,13 @@ export const SolarStormView: React.FC = () => {
             </p>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-white/15 grid grid-cols-2 gap-2 text-[11px] font-mono-telemetry">
+          <div className="mt-4 pt-3 border-t border-black/10 grid grid-cols-2 gap-2 text-[11px] font-mono-telemetry">
             <div>
-              <div className="opacity-80 text-[10px]">SHELTER VOL/CREW</div>
+              <div className="opacity-75 text-[10px]">SHELTER VOL/CREW</div>
               <div className="font-bold">{stormStress.shelterVolumePerCrewM3} m³/crew</div>
             </div>
             <div>
-              <div className="opacity-80 text-[10px]">TOTAL SHIELDING</div>
+              <div className="opacity-75 text-[10px]">TOTAL SHIELDING</div>
               <div className="font-bold">
                 {stormStress.shieldingArealDensityGcm2} g/cm² (Base {stormStress.baseShieldingGcm2})
               </div>
@@ -422,9 +425,9 @@ export const SolarStormView: React.FC = () => {
           </div>
         </div>
 
-        <div className="lg:col-span-2 bg-[var(--surface-panel)] border border-[var(--border-subtle)] rounded-xl overflow-hidden flex flex-col">
-          <div className="px-4 py-2.5 bg-[var(--surface-elevated)]/60 border-b border-[var(--border-subtle)] flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
-            <Activity className="w-4 h-4 text-cyan-300" />
+        <div className="lg:col-span-2 bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs overflow-hidden flex flex-col">
+          <div className="px-4 py-2.5 bg-[var(--surface-elevated)]/70 border-b border-[var(--border-subtle)] flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <Activity className="w-4 h-4 text-sky-700" />
             <span>NASA-STD-3001 [V2 6095] Storm-Shelter Verification Checklist</span>
           </div>
 
@@ -432,11 +435,11 @@ export const SolarStormView: React.FC = () => {
             {stormStress.diagnostics.map((d, i) => (
               <div key={i} className="flex items-start gap-2.5 p-3">
                 {d.severity === 'CRITICAL' ? (
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                 ) : d.severity === 'WARNING' ? (
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 )}
                 <div>
                   <div className="text-xs font-semibold text-[var(--text-primary)]">{d.title}</div>

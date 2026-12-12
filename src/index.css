@@ -1,18 +1,20 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --surface-canvas: oklch(0.145 0.022 255);
-  --surface-panel: oklch(0.175 0.024 255);
-  --surface-elevated: oklch(0.21 0.026 255);
-  --surface-hover: oklch(0.25 0.028 255);
-  --border-subtle: oklch(0.275 0.024 255);
-  --border-strong: oklch(0.36 0.032 255);
-  --text-primary: oklch(0.96 0.008 250);
-  --text-secondary: oklch(0.81 0.018 252);
-  --text-muted: oklch(0.69 0.02 252);
-  --accent-primary: oklch(0.76 0.14 212);
-  --accent-primary-dim: oklch(0.76 0.14 212 / 0.16);
+  color-scheme: light;
+  --surface-canvas: #f4f7fa;
+  --surface-panel: rgba(255, 255, 255, 0.9);
+  --surface-solid: #ffffff;
+  --surface-elevated: #eef3f8;
+  --surface-hover: #e3ebf3;
+  --border-subtle: #d8e1eb;
+  --border-strong: #b9c7d8;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #526277;
+  --accent-primary: #0284c7;
+  --accent-primary-hover: #0369a1;
+  --accent-primary-dim: rgba(2, 132, 199, 0.12);
 }
 
 @layer base {
@@ -21,11 +23,13 @@
     background-color: var(--surface-canvas);
     color: var(--text-primary);
     caret-color: var(--accent-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   ::selection {
-    background-color: oklch(0.76 0.14 212 / 0.32);
-    color: oklch(0.98 0.01 220);
+    background-color: rgba(2, 132, 199, 0.18);
+    color: #0f172a;
   }
 
   :focus-visible {
@@ -33,15 +37,15 @@
     outline-offset: 2px;
   }
 
-  /* Precision aerospace range sliders */
+  /* Precision Studio Frosted Silver range sliders */
   input[type="range"].cad-slider {
     -webkit-appearance: none;
     appearance: none;
     width: 100%;
-    height: 6px;
+    height: 5px;
     border-radius: 999px;
-    background: var(--surface-elevated);
-    border: 1px solid var(--border-subtle);
+    background: #dce4ee;
+    border: 1px solid #cbd5e1;
     cursor: pointer;
   }
 
@@ -52,9 +56,9 @@
     height: 14px;
     border-radius: 50%;
     background: var(--accent-primary);
-    border: 2px solid var(--surface-canvas);
-    box-shadow: 0 1px 3px oklch(0 0 0 / 0.45);
-    transition: transform 140ms ease-out;
+    border: 2px solid #ffffff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   input[type="range"].cad-slider::-webkit-slider-thumb:hover {
@@ -66,13 +70,13 @@
     height: 14px;
     border-radius: 50%;
     background: var(--accent-primary);
-    border: 2px solid var(--surface-canvas);
-    box-shadow: 0 1px 3px oklch(0 0 0 / 0.45);
+    border: 2px solid #ffffff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) var(--surface-canvas);
+    scrollbar-color: #c2cfde transparent;
   }
 
   *::-webkit-scrollbar {
@@ -81,17 +85,33 @@
   }
 
   *::-webkit-scrollbar-track {
-    background: var(--surface-canvas);
+    background: transparent;
   }
 
   *::-webkit-scrollbar-thumb {
-    background: var(--border-strong);
-    border-radius: 3px;
+    background: #c2cfde;
+    border-radius: 999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.45 0.03 255);
+    background: #94a3b8;
   }
+}
+
+.frosted-bar {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+}
+
+.frosted-pill {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  border: 1px solid rgba(203, 213, 225, 0.85);
+  box-shadow:
+    0 6px 20px -6px rgba(15, 23, 42, 0.12),
+    0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
 .font-mono-telemetry {

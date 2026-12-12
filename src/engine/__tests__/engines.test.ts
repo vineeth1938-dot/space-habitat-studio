@@ -9,7 +9,8 @@ import {
   sanitizeZoneNode,
 } from '../hullMath';
 import { evaluateHabitat, getRequiredNhvPerCrew } from '../ruleEngine';
-import { evaluateEgressAStar } from '../egressAStar';
+import { computePointToPointAStar, evaluateEgressAStar } from '../egressAStar';
+import { resolveActiveWalkRoute, useHabitatStore } from '../../store/habitatStore';
 import { autoOptimizeLayout } from '../autoOptimize';
 import {
   evaluateStormShelterStress,
@@ -321,11 +322,12 @@ describe('Phase 2 Space-Agency Heritage Rulebook (NASA-STD-3001)', () => {
     expect(jacketStress.doseReductionFromWaterWallMsv).toBeGreaterThan(0);
   });
 
-  it('validates all 3 Heritage Reference Presets achieve high readiness and clear A* egress', () => {
+  it('validates all 4 Heritage Reference Presets (including 3-Deck) achieve high readiness and clear A* egress', () => {
     for (const presetId of [
       'iss-destiny-node',
       'transhab-mars-inflatable',
       'artemis-lunar-dome',
+      'starship-mars-3deck',
     ]) {
       const preset = HABITAT_PRESETS.find((p) => p.id === presetId)!;
       expect(preset).toBeDefined();
@@ -526,5 +528,130 @@ describe('A* Egress, Auto-Optimize (<250ms), NOAA Parser & Export Report', () =>
         expect(getRectOverlapArea(resolved[i], resolved[j])).toBeLessThanOrEqual(0.02);
       }
     }
+  });
+
+  it('computes obstacle-avoiding Point A -> Point B custom walkthrough A* paths and resets cleanly', () => {
+    const preset = HABITAT_PRESETS[1]; // ISS Destiny Node
+    const deckZones = preset.zones.filter((z) => z.deck === 0);
+
+    const abRoute = computePointToPointAStar(
+      preset.mission.hull,
+      deckZones,
+      { x: 1.0, y: 2.9 },
+      { x: 11.0, y: 2.9 }
+    );
+    assertAllNumbersFinite(abRoute);
+    expect(abRoute.reachable).toBe(true);
+    expect(abRoute.points.length).toBeGreaterThanOrEqual(2);
+    expect(abRoute.distanceM).toBeGreaterThan(5);
+
+    const st = useHabitatStore.getState();
+    st.loadPreset('iss-destiny-node');
+    st.setWalkPointA(1.2, 2.9);
+    st.setWalkPointB(10.8, 2.9);
+
+    const afterSet = useHabitatStore.getState();
+    const resolvedCustom = resolveActiveWalkRoute(
+      afterSet.mission,
+      afterSet.zones,
+      afterSet.report,
+      afterSet.activeDeck,
+      afterSet.walkPointA,
+      afterSet.walkPointB
+    );
+    expect(resolvedCustom.isCustom).toBe(true);
+    expect(resolvedCustom.reachable).toBe(true);
+    expect(resolvedCustom.points.length).toBeGreaterThanOrEqual(2);
+
+    afterSet.resetWalkPoints();
+    const afterReset = useHabitatStore.getState();
+    expect(afterReset.walkPointA).toBeNull();
+    expect(afterReset.walkPointB).toBeNull();
+    const resolvedDefault = resolveActiveWalkRoute(
+      afterReset.mission,
+      afterReset.zones,
+      afterReset.report,
+      afterReset.activeDeck,
+      afterReset.walkPointA,
+      afterReset.walkPointB
+    );
+    expect(resolvedDefault.isCustom).toBe(false);
+  });
+
+  it('places, duplicates, and moves modules across 3 decks (activeDeck) and applies + undoes targeted rule fixes', () => {
+    const st = useHabitatStore.getState();
+    st.loadPreset('starship-mars-3deck');
+    expect(useHabitatStore.getState().mission.hull.decks).toBe(3);
+
+    // Switch to Deck 2 (Mid, index 1) and add + duplicate a module -> must land on Deck index 1
+    useHabitatStore.getState().setActiveDeck(1);
+    useHabitatStore.getState().addZone('stowage');
+    const addedMid = useHabitatStore.getState().zones.find(
+      (z) => z.id === useHabitatStore.getState().selectedZoneId
+    )!;
+    expect(addedMid.deck).toBe(1);
+
+    // Switch to Deck 3 (Upper, index 2) and duplicate the Mid-deck module -> clone must land on activeDeck=2!
+    useHabitatStore.getState().setActiveDeck(2);
+    useHabitatStore.getState().duplicateZone(addedMid.id);
+    const clonedUpper = useHabitatStore.getState().zones.find(
+      (z) => z.id === useHabitatStore.getState().selectedZoneId
+    )!;
+    expect(clonedUpper.deck).toBe(2);
+
+    // Move existing module from Deck 3 (index 2) to Deck 1 (index 0) via moveZoneToDeck
+    useHabitatStore.getState().moveZoneToDeck(clonedUpper.id, 0);
+    const movedLower = useHabitatStore.getState().zones.find((z) => z.id === clonedUpper.id)!;
+    expect(movedLower.deck).toBe(0);
+    expect(useHabitatStore.getState().activeDeck).toBe(0);
+
+    // Test targeted Apply Fix + Back (Undo Fix) on Cramped Faulty Baseline
+    useHabitatStore.getState().loadPreset('cramped-faulty-baseline');
+    const baselineZonesCount = useHabitatStore.getState().zones.length;
+    const baselineScore = useHabitatStore.getState().report.score;
+    const acousticCrit = useHabitatStore
+      .getState()
+      .report.violations.find((v) => v.category === 'ACOUSTIC' && v.severity !== 'PASS')!;
+    expect(acousticCrit).toBeDefined();
+    expect(acousticCrit.requiredThreshold.length).toBeGreaterThan(0);
+    expect(acousticCrit.measuredValue.length).toBeGreaterThan(0);
+
+    useHabitatStore.getState().applyRuleFix(acousticCrit.id);
+    const afterFix = useHabitatStore.getState();
+    expect(afterFix.lastRuleFix).not.toBeNull();
+    expect(afterFix.report.score).toBeGreaterThan(baselineScore);
+
+    // One-click Back (Undo Fix) restores exact baseline score and clears lastRuleFix
+    afterFix.undoRuleFix();
+    const afterUndo = useHabitatStore.getState();
+    expect(afterUndo.lastRuleFix).toBeNull();
+    expect(afterUndo.report.score).toBe(baselineScore);
+    expect(afterUndo.zones.length).toBe(baselineZonesCount);
+
+    // Clear all zones and verify Apply Fix adds missing required zones onto available space across decks
+    afterUndo.updateHull({ decks: 3 });
+    useHabitatStore.getState().clearAllZones();
+    for (const missingRuleId of [
+      'support-bunks',
+      'support-airlock',
+      'support-shelter',
+      'airflow-no-eclss',
+      'support-exercise',
+      'support-hygiene',
+      'support-galley',
+      'support-medical',
+    ]) {
+      const hasRule = useHabitatStore
+        .getState()
+        .report.violations.some((v) => v.id === missingRuleId);
+      if (hasRule) {
+        useHabitatStore.getState().applyRuleFix(missingRuleId);
+        expect(
+          useHabitatStore.getState().report.violations.some((v) => v.id === missingRuleId),
+          `Expected ${missingRuleId} to be resolved by Apply Fix`
+        ).toBe(false);
+      }
+    }
+    expect(useHabitatStore.getState().zones.length).toBeGreaterThanOrEqual(8);
   });
 });

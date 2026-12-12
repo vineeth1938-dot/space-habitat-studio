@@ -137,32 +137,59 @@ async function main() {
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
 
-    // 1. Desktop 1440x900 E2E Stress Verification
+    // 1. Desktop 1440x900 Idea C Default Verification (2D CAD + Live 3D Corner PiP Card)
     await cdp.setViewport(1440, 900, false);
     await cdp.send('Page.navigate', { url: 'http://127.0.0.1:4173/' });
-    await sleep(1200);
+    await sleep(1100);
 
     const initialState = await cdp.eval(`(() => {
-      const canvas = document.querySelector('canvas');
+      const pipCard = document.querySelector('[data-testid="pip-3d-card"]');
+      const pipCanvas = pipCard?.querySelector('canvas');
+      const pipRect = pipCard?.getBoundingClientRect();
       const svg = document.querySelector('svg');
-      const scoreText = document.body.innerText.match(/SCORE\\s*(\\d+)\\/100/)?.[1] ||
-                        document.body.innerText.match(/(\\d+)\\/100/)?.[1];
+      const expandBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Expand 3D'));
+      const scoreMatch = document.body.innerText.match(/(\\d+)\\s*\\/\\s*100/);
+      const bodyText = document.body.innerText;
       return {
-        hasCanvas: Boolean(canvas && canvas.width > 0 && canvas.height > 0),
         hasSvg: Boolean(svg),
-        score: Number(scoreText),
+        hasPipCanvas: Boolean(pipCanvas),
+        pipWidth: pipRect ? Math.round(pipRect.width) : 0,
+        pipHeight: pipRect ? Math.round(pipRect.height) : 0,
+        hasExpand3D: Boolean(expandBtn),
+        has3MetricRow:
+          bodyText.includes('Volume') &&
+          bodyText.includes('Acoustics') &&
+          bodyText.includes('Bio-Sep'),
+        score: scoreMatch ? Number(scoreMatch[1]) : -1,
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
       };
     })()`);
 
-    console.log('[Gate 4] Initial 1440x900 state:', initialState);
-    if (!initialState.hasCanvas || !initialState.hasSvg) {
-      throw new Error('Missing 2D SVG or 3D WebGL canvas on initial render');
+    console.log('[Gate 4] Initial 1440x900 Idea C 2D + Live 3D PiP state:', initialState);
+    if (
+      !initialState.hasSvg ||
+      !initialState.hasPipCanvas ||
+      initialState.pipWidth !== 320 ||
+      initialState.pipHeight !== 200 ||
+      !initialState.hasExpand3D ||
+      !initialState.has3MetricRow
+    ) {
+      throw new Error(
+        'Expected Idea C 2D workspace with 320x200 Live 3D PiP card, Expand 3D button, and 3-metric row: ' +
+          JSON.stringify(initialState)
+      );
     }
     if (initialState.overflowX) {
       throw new Error('Horizontal overflow detected at 1440x900');
     }
-    await cdp.screenshot('01-studio-baseline-1440x900.png');
+
+    // Expand first audit checklist row to verify expandable 1-line rules
+    await cdp.eval(`(() => {
+      const ruleBtn = document.querySelector('button[aria-expanded="false"]');
+      ruleBtn?.click();
+    })()`);
+    await sleep(180);
+    await cdp.screenshot('01-frosted-2d-baseline-1440x900.png');
 
     // 2. Cycle all 4 Historical Reference Presets via <select>
     const presetScores = await cdp.eval(`(async () => {
@@ -174,10 +201,9 @@ async function main() {
         setter.call(sel, id);
         sel.dispatchEvent(new Event('change', { bubbles: true }));
         await new Promise(r => setTimeout(r, 120));
-        const m = document.body.innerText.match(/(\\d+)\\/100/);
+        const m = document.body.innerText.match(/(\\d+)\\s*\\/\\s*100/);
         scores[id] = m ? Number(m[1]) : -1;
       }
-      // Return to Cramped Faulty Baseline for drag & optimize test
       const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
       setter.call(sel, 'cramped-faulty-baseline');
       sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -224,7 +250,6 @@ async function main() {
     });
     await sleep(150);
 
-    // Press 'r' to rotate selected zone, then Ctrl+Z twice to undo rotate + drag
     await cdp.eval(`(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true }));
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
@@ -232,26 +257,14 @@ async function main() {
     })()`);
     await sleep(150);
 
-    // 4. Toggle Airflow Overlay + Sleep Lighting + Crew Eye First-Person 3D Camera
-    await cdp.eval(`(() => {
-      const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('Airflow'))?.click();
-      btns.find(b => b.textContent?.includes('Sleep'))?.click();
-      btns.find(b => b.textContent?.includes('Crew Eye'))?.click();
-    })()`);
-    await sleep(350);
-    await cdp.screenshot('02-first-person-crew-eye-1440x900.png');
-
-    // Return to Orbit + Day mode, then run Auto-Optimize
+    // 4. Auto-Optimize Layout in 2D CAD
     const optResult = await cdp.eval(`(async () => {
       const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('Orbit'))?.click();
-      btns.find(b => b.textContent?.includes('Day'))?.click();
-      const beforeMatch = document.body.innerText.match(/(\\d+)\\/100/);
+      const beforeMatch = document.body.innerText.match(/(\\d+)\\s*\\/\\s*100/);
       const beforeScore = beforeMatch ? Number(beforeMatch[1]) : 0;
-      btns.find(b => b.textContent?.includes('Auto-Optimize Layout'))?.click();
+      btns.find(b => b.textContent?.includes('Auto-Optimize'))?.click();
       await new Promise(r => setTimeout(r, 300));
-      const afterMatch = document.body.innerText.match(/(\\d+)\\/100/);
+      const afterMatch = document.body.innerText.match(/(\\d+)\\s*\\/\\s*100/);
       const afterScore = afterMatch ? Number(afterMatch[1]) : 0;
       const hasToast = document.body.innerText.includes('Optimized in');
       return { beforeScore, afterScore, hasToast };
@@ -260,33 +273,144 @@ async function main() {
     if (optResult.afterScore <= optResult.beforeScore || !optResult.hasToast) {
       throw new Error('Auto-Optimize failed to strictly improve score or show delta toast');
     }
-    await cdp.screenshot('03-optimized-1440x900.png');
 
-    // 4b. Test Crew Eye + Walk A* Egress to completion on the optimized layout
+    // 4a. Right-Click Point A (Start) -> Left-Click Point B (Destination) Custom A* Walkthrough Path
+    const hullFloorTargets = await cdp.eval(`(() => {
+      const floorRect = document.querySelector('svg rect[fill="#F9FBFD"]');
+      const r = floorRect.getBoundingClientRect();
+      const emptyPts = [];
+      for (const fx of [0.16, 0.28, 0.42, 0.56, 0.72, 0.84]) {
+        for (const fy of [0.5, 0.35, 0.65]) {
+          const x = Math.round(r.left + r.width * fx);
+          const y = Math.round(r.top + r.height * fy);
+          const el = document.elementFromPoint(x, y);
+          if (el && !el.closest('[data-zone-id]') && el.closest('svg')) {
+            emptyPts.push({ x, y });
+          }
+        }
+      }
+      return {
+        pointA: emptyPts[0] || { x: Math.round(r.left + 30), y: Math.round(r.top + r.height / 2) },
+        pointB:
+          emptyPts[emptyPts.length - 1] || {
+            x: Math.round(r.right - 30),
+            y: Math.round(r.top + r.height / 2),
+          },
+      };
+    })()`);
+
+    // Right-click on walkable corridor floor -> drops Green Point A
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: hullFloorTargets.pointA.x,
+      y: hullFloorTargets.pointA.y,
+      button: 'right',
+      clickCount: 1,
+    });
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: hullFloorTargets.pointA.x,
+      y: hullFloorTargets.pointA.y,
+      button: 'right',
+      clickCount: 1,
+    });
+    await sleep(160);
+
+    // Left-click on empty walkable corridor floor -> drops Coral Point B
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: hullFloorTargets.pointB.x,
+      y: hullFloorTargets.pointB.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: hullFloorTargets.pointB.x,
+      y: hullFloorTargets.pointB.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await sleep(220);
+
+    const customABState = await cdp.eval(`(() => ({
+      hasResetChip: document.body.innerText.includes('Reset A/B • Default Egress'),
+    }))()`);
+    console.log('[Gate 4] Custom A->B floorplan state:', customABState);
+    if (!customABState.hasResetChip) {
+      throw new Error('Right-click Point A / Left-click Point B did not activate custom A->B route chip');
+    }
+    await cdp.screenshot('02-frosted-2d-optimized-1440x900.png');
+
+    // 4b. Click "Expand 3D" in Live 3D Corner PiP -> Full-Screen "3D Walk" Mode (Sidebars hidden, 100% WebGL Cabin)
+    const walkState = await cdp.eval(`(async () => {
+      const btns = Array.from(document.querySelectorAll('button'));
+      btns.find(b => b.textContent?.includes('Expand 3D'))?.click();
+      await new Promise(r => setTimeout(r, 450));
+      const canvas = document.querySelector('canvas');
+      const aside = document.querySelector('aside');
+      const r = canvas?.getBoundingClientRect();
+      return {
+        hasCanvas: Boolean(canvas && r && r.width >= 1435 && r.height >= 895),
+        sidebarsHidden: aside === null,
+        hasWalkABBtn: document.body.innerText.includes('Walk A→B Path'),
+      };
+    })()`);
+    console.log('[Gate 4] Full-screen 3D Walk state via Expand 3D:', walkState);
+    if (!walkState.hasCanvas || !walkState.sidebarsHidden || !walkState.hasWalkABBtn) {
+      throw new Error('Expand 3D did not enter 100% full-screen 3D Walk with Walk A->B Path HUD');
+    }
+    await cdp.screenshot('03-frosted-3d-walk-day-1440x900.png');
+
+    // Test Sleep circadian lighting transition
+    await cdp.eval(`(() => {
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Sleep')?.click();
+    })()`);
+    await sleep(550);
+    await cdp.screenshot('03b-frosted-3d-walk-sleep-1440x900.png');
+
+    // Return to Day + test Orbit architectural cutaway
     await cdp.eval(`(() => {
       const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('Crew Eye'))?.click();
+      btns.find(b => b.textContent?.trim() === 'Day')?.click();
+      btns.find(b => b.textContent?.includes('Orbit'))?.click();
+    })()`);
+    await sleep(500);
+    await cdp.screenshot('03c-frosted-3d-orbit-1440x900.png');
+
+    // Test Walk A->B Path to completion inside the 3D cabin
+    await cdp.eval(`(() => {
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Walk A→B Path'))?.click();
+    })()`);
+    await sleep(3600);
+    await cdp.screenshot('03d-frosted-3d-egress-complete-1440x900.png');
+
+    // Switch back to 2D via centered top pill, test Reset A/B chip, then test Split mode
+    await cdp.eval(`(() => {
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === '2D')?.click();
+    })()`);
+    await sleep(250);
+    await cdp.eval(`(() => {
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Reset A/B • Default Egress'))?.click();
     })()`);
     await sleep(150);
     await cdp.eval(`(() => {
-      const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('Walk A* Egress'))?.click();
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Split'))?.click();
     })()`);
-    await sleep(3400);
-    await cdp.screenshot('03b-walk-egress-complete-1440x900.png');
+    await sleep(350);
+    await cdp.screenshot('03e-frosted-split-1440x900.png');
     await cdp.eval(`(() => {
-      const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('Orbit'))?.click();
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('2D CAD'))?.click();
     })()`);
     await sleep(150);
 
     // 5. Solar-Flare Stress Test (X10 Extreme SPE)
     const stormCheck = await cdp.eval(`(async () => {
-      const navBtns = Array.from(document.querySelectorAll('nav button'));
-      navBtns.find(b => b.textContent?.includes('Solar Storm'))?.click();
+      const btns = Array.from(document.querySelectorAll('header button'));
+      btns.find(b => b.textContent?.includes('Solar Storm'))?.click();
       await new Promise(r => setTimeout(r, 200));
-      const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('X10 Extreme SPE'))?.click();
+      const allBtns = Array.from(document.querySelectorAll('button'));
+      allBtns.find(b => b.textContent?.includes('X10 Extreme SPE'))?.click();
       await new Promise(r => setTimeout(r, 250));
       const upper = document.body.innerText.toUpperCase();
       return {
@@ -302,8 +426,8 @@ async function main() {
 
     // 6. Side-by-Side Compare Mode + Check Unblocked Egress delta badge
     const compareCheck = await cdp.eval(`(async () => {
-      const navBtns = Array.from(document.querySelectorAll('nav button'));
-      navBtns.find(b => b.textContent?.includes('Compare'))?.click();
+      const btns = Array.from(document.querySelectorAll('header button'));
+      btns.find(b => b.textContent?.includes('Compare'))?.click();
       await new Promise(r => setTimeout(r, 250));
       return {
         hasUnblocked: document.body.innerText.includes('UNBLOCKED'),
@@ -314,8 +438,8 @@ async function main() {
 
     // 7. Export NASA-STD-3001 Audit Modal + Escape close
     const auditCheck = await cdp.eval(`(async () => {
-      const btns = Array.from(document.querySelectorAll('button'));
-      btns.find(b => b.textContent?.includes('Export Audit'))?.click();
+      const btns = Array.from(document.querySelectorAll('header button'));
+      btns.find(b => b.textContent?.includes('Export'))?.click();
       await new Promise(r => setTimeout(r, 200));
       const dialogOpen = Boolean(document.querySelector('[role="dialog"]'));
       return { dialogOpen };
@@ -331,18 +455,18 @@ async function main() {
     // 8. Laptop Projector 1280x720 Verification + Judge Demo Mode
     await cdp.setViewport(1280, 720, false);
     const projectorCheck = await cdp.eval(`(async () => {
-      const btns = Array.from(document.querySelectorAll('button'));
+      const btns = Array.from(document.querySelectorAll('header button'));
       btns.find(b => b.textContent?.includes('Demo Tour'))?.click();
       await new Promise(r => setTimeout(r, 300));
       return {
-        tourVisible: document.body.innerText.includes('Judge Demo Walkthrough'),
+        tourVisible: document.body.innerText.includes('1. Faulty Baseline'),
         overflowX: document.documentElement.scrollWidth > 1280,
         overflowY: document.documentElement.scrollHeight > 720,
       };
     })()`);
     console.log('[Gate 4] Projector 1280x720 check:', projectorCheck);
     if (!projectorCheck.tourVisible || projectorCheck.overflowX) {
-      throw new Error('1280x720 layout overflow or missing Judge Tour banner');
+      throw new Error('1280x720 layout overflow or missing Demo Tour banner');
     }
     await cdp.screenshot('07-studio-judge-tour-1280x720.png');
 
@@ -360,8 +484,8 @@ async function main() {
     await cdp.screenshot('08-mobile-studio-390x844.png');
 
     await cdp.eval(`(async () => {
-      const navBtns = Array.from(document.querySelectorAll('nav button'));
-      navBtns.find(b => b.textContent?.includes('Compare'))?.click();
+      const btns = Array.from(document.querySelectorAll('header button'));
+      btns.find(b => b.textContent?.includes('Compare'))?.click();
       await new Promise(r => setTimeout(r, 250));
     })()`);
     await cdp.screenshot('09-mobile-compare-390x844.png');

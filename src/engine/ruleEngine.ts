@@ -286,9 +286,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Insufficient Net Habitable Volume (NHV)',
       detail: `NHV per crewmember is ${nhvPerCrewM3} m³/crew, well below the ${requiredNhvPerCrewM3} m³/crew threshold for a ${mission.durationDays}-day mission.`,
       metric: `${nhvPerCrewM3} / ${requiredNhvPerCrewM3} m³`,
+      requiredThreshold: `≥ ${requiredNhvPerCrewM3} m³/crew (${mission.durationDays}d)`,
+      measuredValue: `${nhvPerCrewM3} m³/crew`,
       affectedZoneIds: [],
       recommendation:
-        'Increase hull diameter/length, add a deck, switch to an Inflatable hull, or reduce excess equipment/stowage volume.',
+        'Increase hull diameter/length, add an extra deck, or trim oversized equipment/stowage modules so crew habitable volume meets NASA-STD-3001 Vol 2 §8.2.',
     });
   } else if (nhvPerCrewM3 < requiredNhvPerCrewM3) {
     penalty += 8;
@@ -300,9 +302,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Marginal Net Habitable Volume (NHV)',
       detail: `NHV per crewmember is ${nhvPerCrewM3} m³/crew, slightly under the ${requiredNhvPerCrewM3} m³/crew NASA HRP benchmark.`,
       metric: `${nhvPerCrewM3} / ${requiredNhvPerCrewM3} m³`,
+      requiredThreshold: `≥ ${requiredNhvPerCrewM3} m³/crew (${mission.durationDays}d)`,
+      measuredValue: `${nhvPerCrewM3} m³/crew`,
       affectedZoneIds: [],
       recommendation:
-        'Slightly expand hull length/diameter or trim oversized stowage racks to reach full NHV compliance.',
+        'Slightly expand hull length/diameter, add a deck, or trim oversized stowage racks to reach full NHV compliance.',
     });
   } else {
     violations.push({
@@ -313,8 +317,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Net Habitable Volume Compliant',
       detail: `NHV of ${nhvPerCrewM3} m³/crew satisfies the ${requiredNhvPerCrewM3} m³/crew requirement for ${mission.crewSize} crew over ${mission.durationDays} days.`,
       metric: `${nhvPerCrewM3} m³/crew`,
+      requiredThreshold: `≥ ${requiredNhvPerCrewM3} m³/crew`,
+      measuredValue: `${nhvPerCrewM3} m³/crew`,
       affectedZoneIds: [],
-      recommendation: 'NHV margin is healthy.',
+      recommendation: 'NHV margin satisfies long-duration crew habitability benchmarks.',
     });
   }
 
@@ -335,8 +341,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: `${oobZones.length} Zone(s) Breach Pressure Hull Boundary`,
       detail: `${oobZones.map((z) => z.label).join(', ')} extend outside the pressurized hull envelope.`,
       metric: `${oobZones.length} OOB`,
+      requiredThreshold: '100% within inner pressure hull wall',
+      measuredValue: `${oobZones.length} module(s) out of bounds`,
       affectedZoneIds: oobZones.map((z) => z.id),
-      recommendation: 'Drag zones inward inside the hull contour or run Auto-Optimize.',
+      recommendation:
+        'Drag breaching modules inward inside the dashed inner hull contour, or click Apply Fix to snap them cleanly inside.',
     });
   }
 
@@ -362,8 +371,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: `${overlapPairsCount} Overlapping Zone Collision(s)`,
       detail: 'Two or more interior modules intersect on the same deck floorplan.',
       metric: `${overlapPairsCount} overlaps`,
+      requiredThreshold: '0.0 m² physical module overlap',
+      measuredValue: `${overlapPairsCount} colliding pair(s)`,
       affectedZoneIds: Array.from(overlapIds),
-      recommendation: 'Separate colliding modules or click Auto-Optimize to pack cleanly.',
+      recommendation:
+        'Separate colliding modules onto open floor space (or another deck), or click Apply Fix to repack colliding rooms automatically.',
     });
   }
 
@@ -397,6 +409,7 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
         acousticViolationCount++;
         const excess = Number((receivedDba - SLEEP_NOISE_LIMIT_DBA).toFixed(1));
         const isSevere = excess >= 6;
+        const reqDist = src.type === 'exercise' ? '5.5m' : '2.5m';
         penalty += isSevere ? 12 : 6;
         violations.push({
           id: `acoustic-${src.id}-${tgt.id}`,
@@ -406,14 +419,20 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
           title: `Acoustic Limit Exceeded: ${src.label} → ${tgt.label}`,
           detail: `Projected sleep-zone noise is ${receivedDba} dBA (+${excess} dBA over ${SLEEP_NOISE_LIMIT_DBA} dBA limit) at ${dist.toFixed(1)}m separation.`,
           metric: `${receivedDba} dBA`,
+          requiredThreshold: `≤ ${SLEEP_NOISE_LIMIT_DBA} dBA (≥ ${reqDist} sep)`,
+          measuredValue: `${receivedDba} dBA at ${dist.toFixed(1)}m`,
           affectedZoneIds: [src.id, tgt.id],
-          recommendation: `Relocate ${src.label} farther from ${tgt.label} (target ≥ 5.5m for Exercise or ≥ 2.5m for ECLSS/Galley) or separate across decks.`,
+          recommendation: `Move ${tgt.label} at least ${reqDist} away from ${src.label}, place an acoustic Stowage/Shelter buffer between them, or separate them across decks.`,
         });
       }
     }
   }
 
   if (acousticViolationCount === 0 && sleepZones.length > 0) {
+    const maxRec =
+      acousticPairs.length > 0
+        ? `${Math.max(...acousticPairs.map((p) => p.receivedDba)).toFixed(1)} dBA`
+        : `≤ ${SLEEP_NOISE_LIMIT_DBA} dBA`;
     violations.push({
       id: 'acoustic-pass',
       ruleCode: 'NASA-STD-3001-V2-6.6',
@@ -422,8 +441,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Sleep-Zone Acoustic Isolation Verified',
       detail: `All Crew Quarters remain ≤ ${SLEEP_NOISE_LIMIT_DBA} dBA from Exercise, ECLSS, and Galley noise sources.`,
       metric: `≤ ${SLEEP_NOISE_LIMIT_DBA} dBA`,
+      requiredThreshold: `≤ ${SLEEP_NOISE_LIMIT_DBA} dBA continuous sleep limit`,
+      measuredValue: maxRec,
       affectedZoneIds: [],
-      recommendation: 'Acoustic zoning meets NASA sleep hygiene requirements.',
+      recommendation: 'Acoustic zoning meets NASA-STD-3001 Vol 2 §6.6 sleep-hygiene limits.',
     });
   }
 
@@ -460,14 +481,20 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
           title: `Contamination Hazard: ${hyg.label} ↔ ${sens.label}`,
           detail: `Only ${dist.toFixed(1)}m edge separation (minimum ${HYGIENE_MIN_SEPARATION_M.toFixed(1)}m required between waste management and ${isGalley ? 'food preparation' : 'medical care'}).`,
           metric: `${dist.toFixed(1)}m / 3.0m`,
+          requiredThreshold: `≥ ${HYGIENE_MIN_SEPARATION_M.toFixed(1)}m edge clearance`,
+          measuredValue: `${dist.toFixed(1)}m separation`,
           affectedZoneIds: [hyg.id, sens.id],
-          recommendation: `Separate ${hyg.label} and ${sens.label} by at least 3.0m or relocate to opposite ends of the habitat.`,
+          recommendation: `Move ${hyg.label} at least 3.0m away from ${sens.label} (or relocate onto another deck) to prevent cross-contamination.`,
         });
       }
     }
   }
 
   if (contamViolationCount === 0 && hygieneZones.length > 0 && sensitiveZones.length > 0) {
+    const minMeas =
+      contaminationPairs.length > 0
+        ? `${Math.min(...contaminationPairs.map((p) => p.distanceM)).toFixed(1)}m`
+        : '≥ 3.0m';
     violations.push({
       id: 'contam-pass',
       ruleCode: 'NASA-STD-3001-V2-7.4',
@@ -476,12 +503,14 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Hygiene-to-Galley Isolation Verified',
       detail: `All Hygiene/UWMS modules maintain ≥ ${HYGIENE_MIN_SEPARATION_M.toFixed(1)}m clearance from Galley and Medical zones.`,
       metric: '≥ 3.0m',
+      requiredThreshold: '≥ 3.0m edge clearance',
+      measuredValue: minMeas,
       affectedZoneIds: [],
-      recommendation: 'Bio-contamination zoning is compliant.',
+      recommendation: 'Bio-contamination zoning satisfies NASA-STD-3001 Vol 2 §7.4.',
     });
   }
 
-  // 5. Crew Support Ratios
+  // 5. Crew Support Ratios & Essential Functional Zones
   const totalBunks = sleepZones.reduce((acc, z) => acc + estimateBunkCapacity(z), 0);
   if (totalBunks < mission.crewSize) {
     penalty += 14;
@@ -493,8 +522,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Insufficient Crew Sleep Stations',
       detail: `Layout supports ${totalBunks} bunk(s) for a crew of ${mission.crewSize}.`,
       metric: `${totalBunks} / ${mission.crewSize} bunks`,
+      requiredThreshold: `≥ ${mission.crewSize} private sleep bunks`,
+      measuredValue: `${totalBunks} bunk(s) (${sleepZones.length} bay)`,
       affectedZoneIds: sleepZones.map((z) => z.id),
-      recommendation: 'Add another Crew Quarters module or enlarge existing quarters.',
+      recommendation: `Add ${Math.ceil((mission.crewSize - totalBunks) / 2)} more Crew Quarters module(s) onto a quiet deck zone away from Exercise & Hygiene.`,
     });
   }
 
@@ -509,8 +540,46 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Hygiene / UWMS Capacity Shortage',
       detail: `Found ${hygieneZones.length} Hygiene module(s); recommended ≥ ${requiredHygiene} for ${mission.crewSize} crew.`,
       metric: `${hygieneZones.length} / ${requiredHygiene}`,
+      requiredThreshold: `≥ ${requiredHygiene} UWMS Hygiene bay(s) (1 per 4 crew)`,
+      measuredValue: `${hygieneZones.length} Hygiene bay(s)`,
       affectedZoneIds: hygieneZones.map((z) => z.id),
-      recommendation: 'Add an additional Hygiene & Waste (UWMS) station.',
+      recommendation: `Add ${requiredHygiene - hygieneZones.length} Hygiene & Waste (UWMS) module(s) placed ≥ 3.0m away from Galley and Medical bays.`,
+    });
+  }
+
+  const galleyZones = zones.filter((z) => z.type === 'galley');
+  if (galleyZones.length === 0) {
+    penalty += 7;
+    violations.push({
+      id: 'support-galley',
+      ruleCode: 'NASA-STD-3001-V2-7.1',
+      category: 'CREW_SUPPORT',
+      severity: 'WARNING',
+      title: 'Missing Galley & Crew Wardroom',
+      detail: 'No dedicated Galley / Wardroom is installed for crew nutrition, hydration, and group cohesion.',
+      metric: '0 Galleys',
+      requiredThreshold: '≥ 1 Galley & Wardroom zone',
+      measuredValue: '0 Galleys placed',
+      affectedZoneIds: [],
+      recommendation: 'Add a Galley & Wardroom module ≥ 3.0m away from Hygiene and ≥ 1.5m from Crew Quarters.',
+    });
+  }
+
+  const medicalZones = zones.filter((z) => z.type === 'medical');
+  if (mission.durationDays >= 60 && medicalZones.length === 0) {
+    penalty += 6;
+    violations.push({
+      id: 'support-medical',
+      ruleCode: 'NASA-STD-3001-V2-10.1',
+      category: 'CREW_SUPPORT',
+      severity: 'WARNING',
+      title: 'Missing Medical & Science Care Bay',
+      detail: `Missions ≥ 60 days (${mission.durationDays}d) require dedicated medical care & science workstation capability.`,
+      metric: '0 Medical',
+      requiredThreshold: '≥ 1 Medical & Science Lab (≥60d)',
+      measuredValue: '0 Medical bays placed',
+      affectedZoneIds: [],
+      recommendation: 'Add a Medical & Science Lab module separated ≥ 3.0m from Hygiene/UWMS.',
     });
   }
 
@@ -525,8 +594,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Missing Exercise Countermeasures Zone',
       detail: `Missions exceeding 30 days (${mission.durationDays}d) require dedicated resistive/aerobic exercise hardware.`,
       metric: '0 Exercise',
+      requiredThreshold: '≥ 1 Exercise & ARED bay (>30d)',
+      measuredValue: '0 Exercise bays placed',
       affectedZoneIds: [],
-      recommendation: 'Place an Exercise & ARED module far from Crew Quarters.',
+      recommendation: 'Add an Exercise & ARED module on an active deck or starboard endcap ≥ 5.5m from Crew Quarters.',
     });
   }
 
@@ -541,8 +612,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Missing Airlock / Emergency Egress Hatch',
       detail: 'No Airlock or emergency egress hatch is placed in the habitat.',
       metric: '0 Airlocks',
+      requiredThreshold: '≥ 1 Airlock / EVA Egress Hatch',
+      measuredValue: '0 Airlocks placed',
       affectedZoneIds: [],
-      recommendation: 'Add at least one Airlock / Egress Hatch along the hull perimeter.',
+      recommendation: 'Add an Airlock / Egress Hatch at the hull perimeter endcap with an unobstructed central corridor.',
     });
   }
 
@@ -557,8 +630,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Missing Radiation Storm Shelter',
       detail: 'Deep-space habitats require a shielded Solar Particle Event (SPE) refuge.',
       metric: '0 Shelters',
+      requiredThreshold: '≥ 1 SPE Storm Shelter (≥ 1.5 m³/crew)',
+      measuredValue: '0 Shelters placed',
       affectedZoneIds: [],
-      recommendation: 'Add a Radiation Storm Shelter sized ≥ 1.5 m³/crew.',
+      recommendation: 'Add a Radiation Storm Shelter buffered by Stowage / ECLSS water walls.',
     });
   }
 
@@ -576,8 +651,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: `Emergency Egress Blocked (${blockedAirlock.length} Zone${blockedAirlock.length > 1 ? 's' : ''})`,
       detail: `A* pathfinding found no traversable corridor from ${blockedAirlock.map((p) => p.fromLabel).join(', ')} to an Airlock.`,
       metric: 'BLOCKED',
+      requiredThreshold: '100% reachable Airlock path (≥ 1.0m wide)',
+      measuredValue: `${blockedAirlock.length} zone(s) blocked`,
       affectedZoneIds: blockedAirlock.map((p) => p.fromZoneId),
-      recommendation: 'Clear obstacles blocking the central corridor to maintain ≥ 1.0m unobstructed passage.',
+      recommendation:
+        'Move modules choking the central translation spine toward the upper/lower hull walls (or another deck) to open a continuous ≥ 1.0m corridor.',
     });
   }
 
@@ -592,12 +670,16 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: `Storm Shelter Unreachable (${blockedShelter.length} Zone${blockedShelter.length > 1 ? 's' : ''})`,
       detail: `Crew cannot reach the Radiation Storm Shelter from ${blockedShelter.map((p) => p.fromLabel).join(', ')}.`,
       metric: 'BLOCKED',
+      requiredThreshold: '100% reachable Storm Shelter path',
+      measuredValue: `${blockedShelter.length} zone(s) blocked`,
       affectedZoneIds: blockedShelter.map((p) => p.fromZoneId),
-      recommendation: 'Open a continuous ≥ 1.0m corridor to the Radiation Storm Shelter.',
+      recommendation:
+        'Clear obstructions around the Storm Shelter doorway to maintain a continuous ≥ 1.0m crew translation path.',
     });
   }
 
   if (egress.bottleneckPoints.length > 0 && blockedAirlock.length === 0) {
+    const minClear = Math.min(...egress.bottleneckPoints.map((b) => b.clearanceM)).toFixed(2);
     penalty += 6;
     violations.push({
       id: 'egress-pinch',
@@ -605,10 +687,13 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       category: 'EGRESS',
       severity: 'WARNING',
       title: `${egress.bottleneckPoints.length} Corridor Clearance Pinch-Point(s)`,
-      detail: `Egress corridor narrows below 1.0m minimum clearance (min ${Math.min(...egress.bottleneckPoints.map((b) => b.clearanceM)).toFixed(2)}m).`,
+      detail: `Egress corridor narrows below 1.0m minimum clearance (min ${minClear}m).`,
       metric: '< 1.0m wide',
+      requiredThreshold: '≥ 1.00m unobstructed aisle width',
+      measuredValue: `${minClear}m minimum aisle`,
       affectedZoneIds: [],
-      recommendation: 'Widen central aisle to at least 1.0m–1.25m for suited crew translation.',
+      recommendation:
+        'Shift modules bordering the central corridor outward toward the hull walls to widen the translation aisle to ≥ 1.0m–1.25m.',
     });
   }
 
@@ -625,8 +710,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'A* Emergency Egress Clear',
       detail: `All occupied zones reach an Airlock in ≤ ${egress.worstCaseDistanceM.toFixed(1)}m (${egress.worstCaseTimeSec}s) with ≥ 1.0m clearance.`,
       metric: `${egress.worstCaseDistanceM.toFixed(1)}m max`,
+      requiredThreshold: '≥ 1.0m clear A* path to Airlock',
+      measuredValue: `${egress.worstCaseDistanceM.toFixed(1)}m (${egress.worstCaseTimeSec}s)`,
       affectedZoneIds: [],
-      recommendation: 'Emergency translation corridors are unobstructed.',
+      recommendation: 'Emergency translation corridors are unobstructed across active decks.',
     });
   }
 
@@ -667,9 +754,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
         title: `0g Local-Vertical Mismatch (${orientationConflicts.length} Pair${orientationConflicts.length > 1 ? 's' : ''})`,
         detail: `Adjacent workstations (${orientationConflicts[0].zoneALabel} & ${orientationConflicts[0].zoneBLabel}) differ by ${orientationConflicts[0].deltaDeg}° in microgravity, risking Skylab/ISS crew spatial disorientation.`,
         metric: `${orientationConflicts[0].deltaDeg}° skew`,
+        requiredThreshold: '0° local-vertical skew (< 45° max)',
+        measuredValue: `${orientationConflicts[0].deltaDeg}° rotation mismatch`,
         affectedZoneIds: conflictIds,
         recommendation:
-          'Rotate misaligned modules (press [R]) to maintain consistent 0° nadir/zenith visual orientation across the deck.',
+          'Rotate misaligned modules (press [R] or click Apply Fix) to establish a consistent 0° nadir/zenith reference plane across the deck.',
       });
     } else if (occupied.length >= 2) {
       violations.push({
@@ -680,8 +769,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
         title: 'ISS / Skylab Local-Vertical Reference Aligned',
         detail: 'All adjacent 0g workstations share a consistent local-vertical reference plane.',
         metric: '0° skew',
+        requiredThreshold: '0° local-vertical skew',
+        measuredValue: '0° skew',
         affectedZoneIds: [],
-        recommendation: 'Microgravity visual cues are consistent.',
+        recommendation: 'Microgravity visual cues follow ISS/Skylab nadir-zenith heritage.',
       });
     }
   }
@@ -690,7 +781,7 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
   const eclssZones = zones.filter((z) => z.type === 'eclss');
   const { links: airflowLinks, stagnantZoneIds } = evaluateVentilationAirflow(mission, zones);
 
-  if (sleepZones.length > 0 && eclssZones.length === 0) {
+  if (eclssZones.length === 0) {
     penalty += 12;
     violations.push({
       id: 'airflow-no-eclss',
@@ -701,8 +792,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       detail:
         'No ECLSS & Water Tanks module is installed to scrub CO₂ and drive Inter-Module Ventilation into Crew Quarters.',
       metric: 'ppCO₂ > 4 mmHg',
+      requiredThreshold: '≥ 1 ECLSS bay (ppCO₂ < 3.0 mmHg)',
+      measuredValue: '0 ECLSS bays (ppCO₂ > 4 mmHg)',
       affectedZoneIds: sleepZones.map((z) => z.id),
-      recommendation: 'Add an ECLSS & Water Tanks module within 2.5m–7.5m of Crew Quarters.',
+      recommendation:
+        'Add an ECLSS & Water Tanks module positioned 2.5m–7.5m from Crew Quarters to supply fresh IMV air without sleep noise.',
     });
   } else if (stagnantZoneIds.length > 0) {
     penalty += 6;
@@ -715,9 +809,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       detail:
         'Crew Quarters are either >8.0m from ECLSS IMV ducting or boxed into a dead-end alcove with restricted air exchange.',
       metric: 'Low IMV Flow',
+      requiredThreshold: '≤ 8.0m IMV duct run & open doorway',
+      measuredValue: `${stagnantZoneIds.length} stagnant sleep bay(s)`,
       affectedZoneIds: stagnantZoneIds,
       recommendation:
-        'Position ECLSS within 2.5m–7.5m of Crew Quarters and keep ≥1.0m corridor airflow frontage open.',
+        'Move ECLSS within 2.5m–7.5m of Crew Quarters and keep ≥ 1.0m corridor airflow frontage open.',
     });
   } else if (sleepZones.length > 0 && eclssZones.length > 0) {
     violations.push({
@@ -728,8 +824,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'IMV Ventilation & CO₂ Scrubbing Loop Nominal',
       detail: 'All Crew Quarters receive active ECLSS Inter-Module Ventilation without dead-end CO₂ pockets.',
       metric: 'ppCO₂ < 2.5 mmHg',
+      requiredThreshold: '≤ 8.0m IMV duct run (ppCO₂ < 3.0 mmHg)',
+      measuredValue: 'ppCO₂ < 2.5 mmHg',
       affectedZoneIds: [],
-      recommendation: 'Ventilation airflow meets ISS crew sleep limits.',
+      recommendation: 'Ventilation airflow meets ISS crew sleep CO₂ limits.',
     });
   }
 
@@ -746,9 +844,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       detail:
         'High-illuminance Galley (350 lux) or Medical Lab (500 lux) sits <1.25m from Crew Quarters, risking melatonin suppression.',
       metric: '> 40 lux spill',
+      requiredThreshold: '≥ 1.25m buffer from ≥350 lux bays',
+      measuredValue: '< 1.25m (> 40 lux spill)',
       affectedZoneIds: illuminance.lightSpillZoneIds,
       recommendation:
-        'Separate Crew Quarters from bright Galley/Lab bays by ≥1.5m or buffer with Stowage/Storm Shelter.',
+        'Move Galley / Medical Lab at least 1.5m away from Crew Quarters (or place Stowage / Storm Shelter in between).',
     });
   } else if (illuminance.underlitZoneIds.length > 0) {
     penalty += 4;
@@ -760,8 +860,10 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Isolated Stowage Below 108 Lux Illuminance',
       detail: `Minimum translation/stowage illuminance (${illuminance.minCorridorLux} lux) falls below the 108 lux NASA-STD-3001 Table 8.7-1 threshold.`,
       metric: `${illuminance.minCorridorLux} / 108 lux`,
+      requiredThreshold: '≥ 108 lux general/stowage lighting',
+      measuredValue: `${illuminance.minCorridorLux} lux`,
       affectedZoneIds: illuminance.underlitZoneIds,
-      recommendation: 'Move isolated stowage closer to lit habitable bays.',
+      recommendation: 'Move isolated Stowage closer (≤ 4.0m) to lit occupied bays.',
     });
   } else if (zones.length > 0) {
     violations.push({
@@ -772,6 +874,8 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'Circadian Isolation & ≥108 Lux Illuminance Verified',
       detail: `Corridor/stowage lighting (${illuminance.minCorridorLux} lux) exceeds 108 lux with zero sleep-bay light-spill.`,
       metric: `${illuminance.minCorridorLux} lux`,
+      requiredThreshold: '≥ 108 lux & ≥ 1.25m circadian buffer',
+      measuredValue: `${illuminance.minCorridorLux} lux`,
       affectedZoneIds: [],
       recommendation: 'Lighting layout supports crew circadian entrainment.',
     });
@@ -790,6 +894,8 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
       title: 'TransHab Water-Wall Mass Shielding Bonus Active',
       detail: `Adjacent Stowage/ECLSS water mass adds +${waterWall.shieldingBonusGcm2} g/cm² areal density (~${waterWall.doseSavedPct}% extra SPE dose reduction).`,
       metric: `+${waterWall.shieldingBonusGcm2} g/cm²`,
+      requiredThreshold: '≥ +2.0 g/cm² parasitic H₂O mass jacket',
+      measuredValue: `+${waterWall.shieldingBonusGcm2} g/cm² (-${waterWall.doseSavedPct}% dose)`,
       affectedZoneIds: waterWall.contributingZoneIds,
       recommendation: 'Optimal parasitic mass utilization around crew refuge.',
     });

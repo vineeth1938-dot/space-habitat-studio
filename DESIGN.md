@@ -1,28 +1,24 @@
-# Space Habitat Studio — Design System (`Operate` Mode)
+# Space Habitat Studio — Design System (`Operate` Mode: Precision Studio Frosted Silver)
 
 ## Surface Intent
-**Space Habitat Studio** is a task-driven CAD and NASA-STD-3001 human-factors engineering workspace (`Operate` mode). Clarity, scanability, spatial precision, and familiar CAD affordances lead; the visual system stays restrained so the 2D floorplan, 3D habitat viewport, and violation diagnostics carry visual weight.
+**Space Habitat Studio** is a daylight industrial-design and NASA-STD-3001 human-factors CAD workspace (`Operate` mode). The **Precision Studio Frosted Silver** world treats the 2D blueprint as a crisp cool-silver architectural drafting sheet (`#EAEFF4`) flanked by slim collapsible frosted-glass instrument rails, and treats `"3D Walk"` as a full-screen modern ISS / SpaceX Dragon-inspired composite cabin with minimal frosted HUD pills.
 
-## Color & Surface Tokens (OKLCH)
+## Color & Surface Tokens
 | Role | Token | Value | Purpose |
 |---|---|---|---|
-| Ground Canvas | `--surface-canvas` | `oklch(0.145 0.022 255)` | Root workspace backdrop behind SVG & WebGL viewports |
-| Structural Panel | `--surface-panel` | `oklch(0.175 0.024 255)` | Top bar, rails, docked CAD toolbars |
-| Elevated Control | `--surface-elevated` | `oklch(0.21 0.026 255)` | Inputs, filter pills, diagnostic items |
-| Control Hover | `--surface-hover` | `oklch(0.25 0.028 255)` | Interactive hover fill |
-| Hairline Border | `--border-subtle` | `oklch(0.275 0.024 255)` | Structural panel dividers & matrix cells |
-| Active Border | `--border-strong` | `oklch(0.36 0.032 255)` | Hover/focused borders |
-| Primary Ink | `--text-primary` | `oklch(0.96 0.008 250)` | Headings, values, active controls (>13:1 on panel) |
-| Secondary Ink | `--text-secondary` | `oklch(0.81 0.018 252)` | Body copy, descriptions (>8:1 on panel) |
-| Muted Ink | `--text-muted` | `oklch(0.69 0.02 252)` | Metadata, rule citations, axis units (≥5.4:1 on panel) |
-| Telemetry Accent | `--accent-primary` | `oklch(0.76 0.14 212)` | Primary CTA, focus rings, selection, IMV airflow |
-| Semantic Status | `--status-pass / warn / crit` | Emerald / Amber / Rose | Strict semantic PASS, WARNING, CRITICAL indicators only |
+| Drafting Surface | `--surface-canvas` | `#EAEFF4` | Cool-silver engineering drafting ground |
+| Frosted Rail | `--surface-panel` | `rgba(255, 255, 255, 0.88)` | Top bar, collapsible sidebars, floating HUD pills |
+| Elevated Control | `--surface-elevated` | `#F3F6FA` | Segmented switches, inputs, metric cells |
+| Control Hover | `--surface-hover` | `#E6ECF3` | Interactive hover surface |
+| Hairline Border | `--border-subtle` | `#D8E1EB` | Panel dividers, matrix hairlines, card strokes |
+| Active Border | `--border-strong` | `#B9C7D8` | Emphasized control borders |
+| Primary Ink | `--text-primary` | `#0F172A` | Charcoal titles, active values, module labels (>14:1) |
+| Secondary Ink | `--text-secondary` | `#334155` | Body explanations, control labels (>8.5:1) |
+| Muted Ink | `--text-muted` | `#526277` | Ruler ticks, rule codes, secondary units (≥5.1:1) |
+| Studio Accent | `--accent-primary` | `#0284C7` | Primary CTA, selection rings, focus outlines |
+| Semantic Status | Emerald / Amber / Rose | `#059669 / #D97706 / #E11D48` | Strict PASS, WARNING, and CRITICAL compliance states |
 
-## Typography & Hierarchy
-- **UI Sans (`Inter`, system sans)**: Tight fixed scale (`11px`, `12px`, `14px`, `22px` readout) with `text-wrap: balance` on headings and `text-wrap: pretty` on diagnostic copy.
-- **Tabular Telemetry (`.font-mono-telemetry`)**: Strictly reserved for coordinates `(x, y)`, dimensions (`m`, `m³`), acoustics (`dBA`), lux (`lx`), radiation (`mSv`, `g/cm²`), latencies (`ms`), and NASA-STD-3001 codes with `font-variant-numeric: tabular-nums`.
-
-## Structural Signature Move
-- **6-Subsystem Compliance Matrix** in the Engineering Inspector (`Volume`, `Acoustics`, `Bio-Sep`, `Egress`, `Airflow`, `Shielding`): A hairline `2×3` interactive subsystem status strip pairing live engineering telemetry with one-click diagnostic category filtering.
-- **Architectural Hairlines over Nested Cards**: Sidebars and telemetry headers use single hairline `border-b` and `divide-x` divisions rather than stacked rounded card boxes.
-- **Unobstructed Docked Viewport Toolbars**: Both 2D CAD and 3D WebGL viewports keep controls docked cleanly above their canvases so dimension rulers and orbital geometry are never occluded.
+## Workspace & 3D Architecture
+- **Default Full-Height 2D CAD**: Opens cleanly in full-height 2D CAD with soft muted architectural pastel module fills, crisp borders, dark charcoal typography, a bottom-center `Egress | Airflow | Hazards` frosted pill, and a bottom-right zoom pill.
+- **Slim Collapsible Sidebars**: `220px` Left (`Zones` single-line list with hover spec tooltip + `Mission`) and `260px` Right (`100 / 100 Flight Ready`, `Auto-Optimize Layout`, `2×2` core metrics grid, and 1-line expandable NASA-STD-3001 audit checklist).
+- **Full-Screen Realistic 3D Cabin (`3D Walk`)**: Hides both sidebars and top chrome so the PBR Three.js cabin (matte-white composite bulkheads, brushed-metal grab handrails, warm-white recessed indirect LED strips, circular airlock/viewport hatch geometry, modular room partitions with wall signboards, and glowing emerald A* floor path) fills 100% of the viewport under four minimal frosted-glass pills.

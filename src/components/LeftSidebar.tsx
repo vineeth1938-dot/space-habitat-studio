@@ -1,40 +1,56 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  Box,
-  DollarSign,
-  Droplets,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
-  Rocket,
-  Scale,
-  Sliders,
   Trash2,
-  Volume2,
   X,
 } from 'lucide-react';
 import { HABITAT_PRESETS } from '../data/presets';
-import { ZONE_TYPES_LIST } from '../data/zoneCatalog';
+import { ZONE_CATALOG, ZONE_TYPES_LIST } from '../data/zoneCatalog';
 import { getRequiredNhvPerCrew } from '../engine/ruleEngine';
-import { GravityRegime, HullType, ZoneType } from '../types/habitat';
-import { useHabitatStore } from '../store/habitatStore';
+import { GravityRegime, HullType, ZoneCatalogEntry, ZoneType } from '../types/habitat';
+import { formatDeckLabel, useHabitatStore } from '../store/habitatStore';
 
 interface LeftSidebarProps {
   isMobileDrawer?: boolean;
 }
 
+const CONCISE_ZONE_NAMES: Record<ZoneType, string> = {
+  crew_quarters: 'Crew Quarters',
+  galley: 'Galley & Wardroom',
+  hygiene: 'Hygiene (UWMS)',
+  exercise: 'Exercise & ARED',
+  eclss: 'ECLSS & Water',
+  medical: 'Medical & Lab',
+  airlock: 'Airlock Hatch',
+  storm_shelter: 'Storm Shelter',
+  stowage: 'Stowage & Water',
+};
+
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false }) => {
   const {
     activePresetId,
+    activeDeck,
     mission,
     zones,
     report,
+    selectedZoneId,
+    leftSidebarCollapsed,
+    toggleLeftSidebar,
     updateMission,
     updateHull,
     addZone,
     clearAllZones,
     setMobileDrawer,
   } = useHabitatStore();
+
   const [tab, setTab] = useState<'zones' | 'mission'>('zones');
+  const [hoveredEntry, setHoveredEntry] = useState<{
+    entry: ZoneCatalogEntry;
+    top: number;
+    left: number;
+  } | null>(null);
 
   const zoneCounts = useMemo(() => {
     const counts = new Map<ZoneType, number>();
@@ -49,19 +65,48 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     [activePresetId]
   );
 
+  const selectedZone = useMemo(
+    () => (selectedZoneId ? zones.find((z) => z.id === selectedZoneId) ?? null : null),
+    [zones, selectedZoneId]
+  );
+  const selectedEntry = selectedZone ? ZONE_CATALOG[selectedZone.type] : null;
+
+  if (!isMobileDrawer && leftSidebarCollapsed) {
+    return (
+      <aside className="w-9 shrink-0 frosted-bar border-r border-[var(--border-subtle)] flex flex-col items-center py-2.5 gap-3 h-full select-none z-10">
+        <button
+          type="button"
+          onClick={toggleLeftSidebar}
+          title="Expand Zones & Mission Panel"
+          aria-label="Expand Zones and Mission Panel"
+          className="p-1.5 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+        </button>
+        <span
+          className="text-[11px] font-medium text-[var(--text-muted)] tracking-wide"
+          style={{ writingMode: 'vertical-rl' }}
+        >
+          Zones &amp; Mission
+        </span>
+      </aside>
+    );
+  }
+
   const gravities: Array<{ id: GravityRegime; label: string }> = [
-    { id: '0g', label: '0g Micro' },
-    { id: '1/6g', label: '1/6g Lunar' },
-    { id: '3/8g', label: '3/8g Mars' },
+    { id: '0g', label: '0g' },
+    { id: '1/6g', label: '1/6g' },
+    { id: '3/8g', label: '3/8g' },
   ];
 
   const hullTypes: Array<{ id: HullType; label: string }> = [
-    { id: 'rigid_cylinder', label: 'Rigid Cylinder (ISS/Gateway)' },
-    { id: 'inflatable', label: 'Inflatable Hab (TransHab)' },
-    { id: 'surface_dome', label: 'Surface Dome (Lunar/Mars)' },
+    { id: 'rigid_cylinder', label: 'Rigid Cylinder' },
+    { id: 'inflatable', label: 'Inflatable TransHab' },
+    { id: 'surface_dome', label: 'Surface Dome' },
   ];
 
   const handleDragStart = (e: React.DragEvent, type: ZoneType) => {
+    setHoveredEntry(null);
     e.dataTransfer.setData('application/x-habitat-zone', type);
     e.dataTransfer.effectAllowed = 'copy';
   };
@@ -69,172 +114,166 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
   return (
     <aside
       className={`${
-        isMobileDrawer ? 'w-80 max-w-[88vw]' : 'w-64 xl:w-72'
-      } shrink-0 bg-[var(--surface-panel)] border-r border-[var(--border-subtle)] flex flex-col h-full overflow-hidden select-none`}
+        isMobileDrawer ? 'w-72 max-w-[86vw] bg-white' : 'w-[220px] frosted-bar'
+      } shrink-0 border-r border-[var(--border-subtle)] flex flex-col h-full overflow-hidden select-none z-10`}
     >
-      {/* Mode Switcher */}
-      <div className="p-2 border-b border-[var(--border-subtle)] flex items-center gap-1 bg-[var(--surface-canvas)]/70">
-        <div className="grid grid-cols-2 gap-1 flex-1">
+      {/* Slim Header: Zones | Mission Tabs + Collapse */}
+      <div className="p-2 border-b border-[var(--border-subtle)] flex items-center gap-1.5">
+        <div className="grid grid-cols-2 gap-0.5 flex-1 bg-[var(--surface-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
           <button
             type="button"
             onClick={() => setTab('zones')}
-            className={`flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
+            className={`py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
               tab === 'zones'
-                ? 'bg-[var(--surface-elevated)] text-cyan-200 border border-[var(--border-strong)]'
+                ? 'bg-white text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Box className="w-3.5 h-3.5" />
-            <span>Zone Library</span>
+            Zones
           </button>
           <button
             type="button"
             onClick={() => setTab('mission')}
-            className={`flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
+            className={`py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
               tab === 'mission'
-                ? 'bg-[var(--surface-elevated)] text-cyan-200 border border-[var(--border-strong)]'
+                ? 'bg-white text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Mission &amp; Hull</span>
+            Mission
           </button>
         </div>
 
-        {isMobileDrawer && (
+        {isMobileDrawer ? (
           <button
             type="button"
             aria-label="Close Sidebar"
             onClick={() => setMobileDrawer('none')}
-            className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Collapse Sidebar"
+            title="Collapse Panel"
+            onClick={toggleLeftSidebar}
+            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" />
           </button>
         )}
       </div>
 
-      {/* Live Mass & Cost Hairline Strip (Zero nested boxes) */}
-      <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/40">
-        <div className="px-2.5 py-2">
-          <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1">
-            <Rocket className="w-2.5 h-2.5 text-cyan-300" />
-            <span>Gross Vol</span>
-          </div>
-          <div className="text-xs font-bold font-mono-telemetry text-[var(--text-primary)] mt-0.5">
-            {report.grossVolumeM3} m³
-          </div>
-        </div>
-        <div className="px-2.5 py-2">
-          <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1">
-            <Scale className="w-2.5 h-2.5 text-amber-300" />
-            <span>Dry+Wet</span>
-          </div>
-          <div className="text-xs font-bold font-mono-telemetry text-[var(--text-primary)] mt-0.5">
-            {(report.estimatedMassKg / 1000).toFixed(1)} t
-          </div>
-        </div>
-        <div className="px-2.5 py-2">
-          <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1">
-            <DollarSign className="w-2.5 h-2.5 text-emerald-300" />
-            <span>Launch</span>
-          </div>
-          <div className="text-xs font-bold font-mono-telemetry text-emerald-300 mt-0.5">
-            ${report.estimatedLaunchCostM}M
-          </div>
-        </div>
-      </div>
-
-      {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto">
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto flex flex-col">
         {tab === 'zones' ? (
-          <div>
-            <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-              <span>Drag or click + ({zones.length} active)</span>
-              {zones.length > 0 && (
-                <button
-                  type="button"
-                  onClick={clearAllZones}
-                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-rose-300 cursor-pointer"
-                  title="Remove all modules from hull"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Clear</span>
-                </button>
-              )}
-            </div>
-
-            <div className="divide-y divide-[var(--border-subtle)]/70">
-              {ZONE_TYPES_LIST.map((entry) => {
-                const count = zoneCounts.get(entry.type) ?? 0;
-                return (
-                  <div
-                    key={entry.type}
-                    draggable
-                    onDragStart={(e) => handleDragStart(e, entry.type)}
-                    title={entry.description}
-                    className="group px-3 py-2 hover:bg-[var(--surface-elevated)]/65 transition-colors cursor-grab active:cursor-grabbing"
+          <div className="flex-1 flex flex-col justify-between">
+            <div>
+              <div className="px-3 py-2 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                <span className="truncate">
+                  {mission.hull.decks > 1
+                    ? `${formatDeckLabel(activeDeck, mission.hull.decks, true)} • ${zones.filter((z) => z.deck === activeDeck).length}/${zones.length}`
+                    : `${zones.length} placed`}
+                </span>
+                {zones.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearAllZones}
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-rose-600 transition-colors cursor-pointer shrink-0"
+                    title="Clear all modules"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Clean Single-Line Habitat Zone Rows */}
+              <div className="px-1.5 space-y-0.5">
+                {ZONE_TYPES_LIST.map((entry) => {
+                  const count = zoneCounts.get(entry.type) ?? 0;
+                  return (
+                    <div
+                      key={entry.type}
+                      draggable
+                      onDragStart={(e) => handleDragStart(e, entry.type)}
+                      onMouseEnter={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setHoveredEntry({
+                          entry,
+                          top: Math.min(window.innerHeight - 150, Math.max(56, rect.top - 4)),
+                          left: rect.right + 10,
+                        });
+                      }}
+                      onMouseLeave={() => setHoveredEntry(null)}
+                      className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--surface-elevated)] transition-colors cursor-grab active:cursor-grabbing"
+                    >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/10"
                           style={{ backgroundColor: entry.color }}
                         />
-                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                          {entry.label}
+                        <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                          {CONCISE_ZONE_NAMES[entry.type]}
                         </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {count > 0 && (
-                          <span className="shrink-0 px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-200 text-[10px] font-mono-telemetry font-semibold">
+                          <span className="text-[10px] font-mono-telemetry text-[var(--text-muted)]">
                             {count}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => addZone(entry.type)}
+                          title={`Add ${entry.label}`}
+                          aria-label={`Add ${entry.label}`}
+                          className="w-6 h-6 rounded-md bg-white hover:bg-sky-50 text-[var(--text-secondary)] hover:text-sky-700 border border-[var(--border-subtle)] hover:border-sky-300 flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => addZone(entry.type)}
-                        title={`Add ${entry.label}`}
-                        aria-label={`Add ${entry.label}`}
-                        className="shrink-0 w-7 h-7 rounded bg-[var(--surface-elevated)] group-hover:bg-cyan-500/20 text-[var(--text-primary)] group-hover:text-cyan-200 border border-[var(--border-subtle)] group-hover:border-cyan-500/50 flex items-center justify-center transition-colors cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
                     </div>
-
-                    <div className="flex items-center gap-1.5 mt-1 flex-wrap text-[10px] font-mono-telemetry text-[var(--text-muted)]">
-                      <span>
-                        {entry.defaultWidth}×{entry.defaultHeight}m
-                      </span>
-                      <span>• {entry.illuminanceLux} lx</span>
-                      {entry.noiseEmitDba >= 60 && (
-                        <span className="inline-flex items-center gap-0.5 text-rose-200 bg-rose-500/20 px-1.5 py-0.2 rounded">
-                          <Volume2 className="w-2.5 h-2.5" />
-                          {entry.noiseEmitDba} dBA
-                        </span>
-                      )}
-                      {entry.isContaminationSource && (
-                        <span className="inline-flex items-center gap-0.5 text-amber-200 bg-amber-500/20 px-1.5 py-0.2 rounded">
-                          <AlertTriangle className="w-2.5 h-2.5" />
-                          Bio-Sep
-                        </span>
-                      )}
-                      {entry.isWaterMassShield && (
-                        <span className="inline-flex items-center gap-0.5 text-sky-200 bg-sky-500/20 px-1.5 py-0.2 rounded">
-                          <Droplets className="w-2.5 h-2.5" />
-                          H₂O Shield
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
+
+            {/* Clean Selected-Zone Details Card (Shown only when a zone is selected) */}
+            {selectedZone && selectedEntry && (
+              <div className="m-2.5 p-2.5 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: selectedEntry.color }}
+                  />
+                  <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {selectedZone.label}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)]">
+                  {mission.hull.decks > 1 ? `Deck ${selectedZone.deck + 1} • ` : ''}
+                  {selectedZone.width.toFixed(2)}×{selectedZone.height.toFixed(2)}m •{' '}
+                  {selectedEntry.illuminanceLux} lx • {selectedEntry.noiseEmitDba} dBA
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] leading-snug">
+                  {selectedEntry.isWaterMassShield
+                    ? 'TransHab H₂O / parasitic SPE shield'
+                    : selectedEntry.isContaminationSource
+                      ? 'Requires ≥3.0m bio-separation'
+                      : selectedEntry.description}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-subtle)]">
             {activePreset && (
-              <div className="px-3 py-2.5 bg-[var(--surface-canvas)]/45 space-y-1">
-                <div className="text-[11px] font-semibold text-cyan-300">
+              <div className="px-3 py-2.5 bg-[var(--surface-elevated)]/65 space-y-1">
+                <div className="text-[11px] font-semibold text-sky-800">
                   {activePreset.heritageRef}
                 </div>
                 <p className="text-[11px] text-[var(--text-secondary)] leading-snug text-pretty">
@@ -246,13 +285,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
             {/* Mission Parameters */}
             <div className="p-3 space-y-3">
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                Mission Parameters
+                Mission Profile
               </div>
 
               <div>
-                <div className="flex justify-between text-xs mb-1.5">
+                <div className="flex justify-between text-xs mb-1">
                   <span className="text-[var(--text-secondary)]">Crew Size</span>
-                  <span className="font-mono-telemetry font-bold text-cyan-200">
+                  <span className="font-mono-telemetry font-semibold text-[var(--text-primary)]">
                     {mission.crewSize} crew
                   </span>
                 </div>
@@ -269,12 +308,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
               </div>
 
               <div>
-                <div className="flex justify-between text-xs mb-1.5">
+                <div className="flex justify-between text-xs mb-1">
                   <span className="text-[var(--text-secondary)]">
-                    Duration (Req ≥{getRequiredNhvPerCrew(mission.durationDays)} m³/c)
+                    Duration (≥{getRequiredNhvPerCrew(mission.durationDays)} m³)
                   </span>
-                  <span className="font-mono-telemetry font-bold text-cyan-200">
-                    {mission.durationDays} d
+                  <span className="font-mono-telemetry font-semibold text-[var(--text-primary)]">
+                    {mission.durationDays}d
                   </span>
                 </div>
                 <input
@@ -297,10 +336,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                       key={g.id}
                       type="button"
                       onClick={() => updateMission({ gravity: g.id })}
-                      className={`py-1.5 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                      className={`py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                         mission.gravity === g.id
-                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/50'
-                          : 'bg-[var(--surface-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                          ? 'bg-sky-50 text-sky-900 border-sky-400 font-semibold'
+                          : 'bg-white text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {g.label}
@@ -312,9 +351,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
             {/* Pressure Hull Geometry */}
             <div className="p-3 space-y-3">
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                Pressure Hull Geometry
-              </div>
+              <div className="text-xs font-semibold text-[var(--text-primary)]">Pressure Hull</div>
 
               <div className="space-y-1">
                 {hullTypes.map((h) => (
@@ -322,10 +359,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                     key={h.id}
                     type="button"
                     onClick={() => updateHull({ type: h.id })}
-                    className={`w-full text-left px-2.5 py-1.5 rounded text-xs font-medium border transition-colors cursor-pointer ${
+                    className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
                       mission.hull.type === h.id
-                        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/50'
-                        : 'bg-[var(--surface-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                        ? 'bg-sky-50 text-sky-900 border-sky-400 font-semibold'
+                        : 'bg-white text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     {h.label}
@@ -334,9 +371,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
               </div>
 
               <div>
-                <div className="flex justify-between text-xs mb-1.5">
-                  <span className="text-[var(--text-secondary)]">Hull Diameter</span>
-                  <span className="font-mono-telemetry font-bold text-[var(--text-primary)]">
+                <div className="flex justify-between text-xs mb-1">
+                  <span className="text-[var(--text-secondary)]">Diameter</span>
+                  <span className="font-mono-telemetry font-semibold text-[var(--text-primary)]">
                     {mission.hull.diameter.toFixed(1)} m
                   </span>
                 </div>
@@ -354,9 +391,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
               {mission.hull.type !== 'surface_dome' && (
                 <div>
-                  <div className="flex justify-between text-xs mb-1.5">
-                    <span className="text-[var(--text-secondary)]">Hull Length</span>
-                    <span className="font-mono-telemetry font-bold text-[var(--text-primary)]">
+                  <div className="flex justify-between text-xs mb-1">
+                    <span className="text-[var(--text-secondary)]">Length</span>
+                    <span className="font-mono-telemetry font-semibold text-[var(--text-primary)]">
                       {mission.hull.length.toFixed(1)} m
                     </span>
                   </div>
@@ -374,10 +411,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
               )}
 
               <div>
-                <div className="flex justify-between text-xs mb-1.5">
-                  <span className="text-[var(--text-secondary)]">Interior Decks</span>
-                  <span className="font-mono-telemetry font-bold text-[var(--text-primary)]">
-                    {mission.hull.decks} deck{mission.hull.decks > 1 ? 's' : ''}
+                <div className="flex justify-between text-xs mb-1">
+                  <span className="text-[var(--text-secondary)]">Decks</span>
+                  <span className="font-mono-telemetry font-semibold text-[var(--text-primary)]">
+                    {mission.hull.decks}D
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-1">
@@ -386,10 +423,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                       key={d}
                       type="button"
                       onClick={() => updateHull({ decks: d })}
-                      className={`py-1 rounded text-xs font-mono-telemetry border transition-colors cursor-pointer ${
+                      className={`py-1 rounded-md text-xs font-mono-telemetry border transition-colors cursor-pointer ${
                         mission.hull.decks === d
-                          ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/50'
-                          : 'bg-[var(--surface-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                          ? 'bg-sky-50 text-sky-900 border-sky-400 font-semibold'
+                          : 'bg-white text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
                       }`}
                     >
                       {d}D
@@ -398,9 +435,66 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                 </div>
               </div>
             </div>
+
+            {/* Compact Mass & Cost Readout */}
+            <div className="p-3 bg-[var(--surface-elevated)]/50 grid grid-cols-3 gap-1.5 text-center">
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">Gross</div>
+                <div className="text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)]">
+                  {report.grossVolumeM3}m³
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">Mass</div>
+                <div className="text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)]">
+                  {(report.estimatedMassKg / 1000).toFixed(1)}t
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-[var(--text-muted)]">Launch</div>
+                <div className="text-[11px] font-mono-telemetry font-semibold text-emerald-700">
+                  ${report.estimatedLaunchCostM}M
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>
+
+      {/* Floating Frosted Hover Tooltip for Zone Specs (Never clutters list rows) */}
+      {hoveredEntry && !isMobileDrawer && (
+        <div
+          role="tooltip"
+          style={{ top: hoveredEntry.top, left: hoveredEntry.left }}
+          className="fixed z-50 w-56 frosted-pill rounded-xl p-3 pointer-events-none space-y-1.5"
+        >
+          <div className="flex items-center gap-2">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: hoveredEntry.entry.color }}
+            />
+            <span className="text-xs font-semibold text-[var(--text-primary)]">
+              {hoveredEntry.entry.label}
+            </span>
+          </div>
+          <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+            {hoveredEntry.entry.description}
+          </p>
+          <div className="pt-1 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] font-mono-telemetry text-[var(--text-muted)]">
+            <span>
+              {hoveredEntry.entry.defaultWidth}×{hoveredEntry.entry.defaultHeight}m
+            </span>
+            <span>• {hoveredEntry.entry.illuminanceLux} lx</span>
+            <span>• {hoveredEntry.entry.noiseEmitDba} dBA</span>
+            {hoveredEntry.entry.isWaterMassShield && (
+              <span className="text-sky-700 font-semibold">• H₂O Shield</span>
+            )}
+            {hoveredEntry.entry.isContaminationSource && (
+              <span className="text-amber-700 font-semibold">• Bio-Sep ≥3m</span>
+            )}
+          </div>
+        </div>
+      )}
     </aside>
   );
 };
