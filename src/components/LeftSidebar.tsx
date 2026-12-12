@@ -241,14 +241,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
         <div
           role="tablist"
           aria-label="Design Workspace Sections"
-          className="grid grid-cols-4 gap-0.5 flex-1 bg-[var(--surface-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]"
+          className="grid grid-cols-2 gap-0.5 flex-1 bg-[var(--surface-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]"
         >
           {(
             [
               { id: 'zones', label: 'Zones' },
               { id: 'mission', label: 'Mission' },
-              { id: 'geometry', label: 'Geom' },
-              { id: 'resources', label: 'Res' },
+              { id: 'geometry', label: 'Geometry' },
+              { id: 'resources', label: 'Resources' },
             ] as const
           ).map((item) => (
             <button
@@ -1084,7 +1084,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
           </div>
         )}
 
-        {tab === 'resources' && <MissionResourcesPanel />}
+        {tab === 'resources' && <MissionResourcesPanel onEditMission={() => setTab('mission')} />}
       </div>
 
       {/* Floating Frosted Hover Tooltip for Zone Specs */}
