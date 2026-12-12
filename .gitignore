@@ -1,0 +1,12 @@
+node_modules
+dist
+.DS_Store
+*.local
+
+*.tsbuildinfo
+e2e_screenshots/
+.env
+.env.*
+!.env.example
+.release-work/
+.release-private/
