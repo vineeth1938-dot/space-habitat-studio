@@ -16,6 +16,12 @@ import {
   ZoneNode,
   ZoneType,
 } from '../types/habitat';
+import {
+  AiProposalCandidate,
+  AiServiceStatus,
+  ValidatedAiAction,
+} from '../types/ai';
+import { fetchAiStatus } from '../services/aiClient';
 import { HABITAT_PRESETS } from '../data/presets';
 import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import { evaluateHabitat } from '../engine/ruleEngine';
@@ -206,6 +212,10 @@ export interface HabitatState {
   lastOptimization: OptimizationSummary | null;
   lastRuleFix: AppliedRuleFixSummary | null;
 
+  rightPanelTab: 'audit' | 'copilot';
+  aiStatus: AiServiceStatus | null;
+  aiProposal: AiProposalCandidate | null;
+
   snapshots: LayoutSnapshot[];
   compareIds: [string, string];
 
@@ -279,6 +289,12 @@ export interface HabitatState {
   setComparePair: (leftId: string, rightId: string) => void;
   fetchLiveWeather: () => Promise<void>;
   selectWeatherPreset: (presetId: Exclude<StormPresetId, 'live'>) => void;
+  setRightPanelTab: (tab: 'audit' | 'copilot') => void;
+  refreshAiStatus: () => Promise<void>;
+  applyValidatedAiAction: (validated: ValidatedAiAction) => boolean;
+  setAiProposal: (proposal: AiProposalCandidate | null) => void;
+  acceptAiProposal: () => void;
+  rejectAiProposal: () => void;
 }
 
 const initialPreset = HABITAT_PRESETS[0];
@@ -616,6 +632,10 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   future: [],
   lastOptimization: null,
   lastRuleFix: null,
+
+  rightPanelTab: 'audit',
+  aiStatus: null,
+  aiProposal: null,
 
   snapshots: initialSnapshots,
   compareIds: [initialSnapshots[0]?.id ?? seedSnapshotA.id, LIVE_SNAPSHOT_ID],
@@ -1648,6 +1668,115 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       lightingMode: nextLighting,
     });
   },
+
+  setRightPanelTab: (tab) => set({ rightPanelTab: tab }),
+
+  refreshAiStatus: async () => {
+    const aiStatus = await fetchAiStatus();
+    set({ aiStatus });
+  },
+
+  applyValidatedAiAction: (validated) => {
+    if (!validated.valid || !validated.previewZones || !validated.previewMission) {
+      return false;
+    }
+    const state = get();
+    const beforeScore = state.report.score;
+    const { report, stormStress } = recompute(
+      validated.previewMission,
+      validated.previewZones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
+
+    const affectedZoneIds: string[] = [];
+    if ('zoneId' in validated.action && validated.action.zoneId) {
+      affectedZoneIds.push(validated.action.zoneId);
+    } else if (validated.action.type === 'add_zone') {
+      const prevSet = new Set(state.zones.map((z) => z.id));
+      const added = validated.previewZones.find((z) => !prevSet.has(z.id));
+      if (added) affectedZoneIds.push(added.id);
+    }
+
+    const firstAffected = validated.previewZones.find((z) => affectedZoneIds.includes(z.id));
+    set({
+      mission: validated.previewMission,
+      zones: validated.previewZones,
+      activeDeck: firstAffected
+        ? Math.max(0, Math.min(validated.previewMission.hull.decks - 1, firstAffected.deck))
+        : Math.min(state.activeDeck, validated.previewMission.hull.decks - 1),
+      selectedZoneId: affectedZoneIds[0] ?? null,
+      highlightedZoneIds: affectedZoneIds,
+      focusPulseTick: state.focusPulseTick + 1,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+      lastOptimization: null,
+      lastRuleFix: {
+        ruleId:
+          validated.action.type === 'apply_rule_fix'
+            ? validated.action.violationId
+            : `ai-${validated.action.type}`,
+        ruleCode: 'ADAPTION-AI',
+        category: 'CREW_SUPPORT',
+        title: 'AI Validated Correction',
+        actionTaken: validated.actionSummary,
+        beforeScore,
+        afterScore: report.score,
+        affectedZoneIds,
+        timestamp: Date.now(),
+      },
+    });
+    return true;
+  },
+
+  setAiProposal: (proposal) => set({ aiProposal: proposal }),
+
+  acceptAiProposal: () => {
+    const state = get();
+    const proposal = state.aiProposal;
+    if (!proposal) return;
+
+    const beforeSnap = state.saveSnapshot(
+      `${state.mission.name} (Before AI Optimize ${state.report.score}/100)`
+    );
+    const { report, stormStress } = recompute(
+      proposal.afterMission,
+      proposal.afterZones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
+
+    set({
+      mission: structuredClone(proposal.afterMission),
+      zones: structuredClone(proposal.afterZones),
+      activeDeck: Math.min(state.activeDeck, proposal.afterMission.hull.decks - 1),
+      selectedZoneId: null,
+      highlightedZoneIds: proposal.changes.map((c) => c.zoneId),
+      compareIds: [beforeSnap.id, LIVE_SNAPSHOT_ID],
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+      aiProposal: null,
+      lastRuleFix: {
+        ruleId: proposal.id,
+        ruleCode: 'ADAPTION-AI-OPT',
+        category: 'NHV',
+        title: proposal.title,
+        actionTaken: `${proposal.changes.length} layout adjustment(s): ${proposal.beforeReport.score} → ${report.score}/100`,
+        beforeScore: proposal.beforeReport.score,
+        afterScore: report.score,
+        affectedZoneIds: proposal.changes.map((c) => c.zoneId),
+        timestamp: Date.now(),
+      },
+    });
+  },
+
+  rejectAiProposal: () => set({ aiProposal: null }),
 }));
 
 // Automatically persist live multi-deck workspace across 2D <-> 3D switches and page reloads

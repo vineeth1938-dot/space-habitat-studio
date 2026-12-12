@@ -2,17 +2,22 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  Bot,
   Camera,
   CheckCircle2,
   Columns2,
   Download,
   ExternalLink,
   FileText,
+  Loader2,
   Minus,
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { AiCompareExplainResponse } from '../types/ai';
 import { LayoutSnapshot } from '../types/habitat';
+import { computeZoneChangesDiff, diffViolations } from '../engine/aiActionValidator';
+import { explainCompareTradeStudy } from '../services/aiClient';
 import { LIVE_SNAPSHOT_ID, useHabitatStore } from '../store/habitatStore';
 import {
   downloadJudgeComparisonPng,
@@ -49,6 +54,9 @@ export const CompareView: React.FC = () => {
   const [labelInput, setLabelInput] = useState('');
   const [deckA, setDeckA] = useState(0);
   const [deckB, setDeckB] = useState(0);
+  const [aiExplain, setAiExplain] = useState<AiCompareExplainResponse | null>(null);
+  const [aiExplainLoading, setAiExplainLoading] = useState(false);
+  const [aiExplainError, setAiExplainError] = useState<string | null>(null);
 
   const liveVirtualSnap: LayoutSnapshot = useMemo(
     () => ({
@@ -88,6 +96,43 @@ export const CompareView: React.FC = () => {
     snap.report.acousticPairs.filter((p) => p.violates).length;
   const contamViolations = (snap: LayoutSnapshot) =>
     snap.report.contaminationPairs.filter((p) => p.violates).length;
+  const calcUtilizationPct = (snap: LayoutSnapshot) => {
+    const innerArea =
+      Math.max(1, snap.mission.hull.diameter - snap.mission.hull.wallThickness * 2) *
+      Math.max(1, snap.mission.hull.length - snap.mission.hull.wallThickness * 2) *
+      Math.max(1, snap.mission.hull.decks);
+    const usedArea = snap.zones.reduce((acc, z) => acc + z.width * z.height, 0);
+    return Number(Math.min(100, (usedArea / innerArea) * 100).toFixed(1));
+  };
+
+  const utilA = calcUtilizationPct(leftSnap);
+  const utilB = calcUtilizationPct(rightSnap);
+  const layoutChanges = useMemo(
+    () => computeZoneChangesDiff(leftSnap.zones, rightSnap.zones),
+    [leftSnap.zones, rightSnap.zones]
+  );
+  const violationDiff = useMemo(
+    () => diffViolations(leftSnap.report.violations, rightSnap.report.violations),
+    [leftSnap.report.violations, rightSnap.report.violations]
+  );
+
+  const handleAiExplain = async () => {
+    setAiExplainLoading(true);
+    setAiExplainError(null);
+    try {
+      const resp = await explainCompareTradeStudy({
+        baseline: { name: leftSnap.name, mission: leftSnap.mission, zones: leftSnap.zones },
+        candidate: { name: rightSnap.name, mission: rightSnap.mission, zones: rightSnap.zones },
+      });
+      setAiExplain(resp);
+    } catch (err) {
+      setAiExplainError(
+        err instanceof Error ? err.message : 'Adaption comparison explanation unavailable.'
+      );
+    } finally {
+      setAiExplainLoading(false);
+    }
+  };
 
   const leftReachable = leftSnap.report.egress.overallReachable;
   const rightReachable = rightSnap.report.egress.overallReachable;
@@ -134,6 +179,22 @@ export const CompareView: React.FC = () => {
       delta: Number((rightSnap.report.nhvPerCrewM3 - leftSnap.report.nhvPerCrewM3).toFixed(1)),
       unit: 'm³',
       higherIsBetter: true,
+    },
+    {
+      label: 'Deck Footprint Utilization',
+      aVal: `${utilA}%`,
+      bVal: `${utilB}%`,
+      delta: Number((utilB - utilA).toFixed(1)),
+      unit: '%',
+      higherIsBetter: false,
+    },
+    {
+      label: 'Total Open Conflicts',
+      aVal: `${leftOpenViolations} (${leftSnap.report.criticalCount} Crit)`,
+      bVal: `${rightOpenViolations} (${rightSnap.report.criticalCount} Crit)`,
+      delta: rightOpenViolations - leftOpenViolations,
+      unit: '',
+      higherIsBetter: false,
     },
     {
       label: 'Acoustic Violations (>50 dBA)',
@@ -593,6 +654,144 @@ export const CompareView: React.FC = () => {
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+
+        {/* Layout Diff, Resolved vs Remaining Issues & Adaption AI Explanation */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                Calculated Layout Changes ({layoutChanges.length})
+              </h3>
+              <span className="text-[10.5px] font-mono-telemetry text-emerald-700 font-semibold">
+                {violationDiff.resolvedViolations.length} Resolved •{' '}
+                {violationDiff.remainingViolations.length} Remaining
+              </span>
+            </div>
+
+            {layoutChanges.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">
+                Identical zone coordinates across Baseline A and Candidate B.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {layoutChanges.map((chg) => (
+                  <div
+                    key={chg.zoneId}
+                    className="rounded-lg bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-medium text-[var(--text-primary)]">
+                      <span>{chg.label}</span>
+                      <span className="font-mono-telemetry text-[10px] text-sky-800">
+                        {chg.before
+                          ? `D${chg.before.deck + 1} (${chg.before.x},${chg.before.y}) → D${chg.after.deck + 1} (${chg.after.x},${chg.after.y})`
+                          : `Added D${chg.after.deck + 1} (${chg.after.x},${chg.after.y})`}
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-[var(--text-secondary)]">{chg.reason}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(violationDiff.resolvedViolations.length > 0 ||
+              violationDiff.remainingViolations.length > 0) && (
+              <div className="grid grid-cols-2 gap-2 pt-1 text-[10.5px]">
+                <div className="rounded-lg bg-emerald-50/75 border border-emerald-200 p-2">
+                  <div className="font-semibold text-emerald-900 mb-1">Resolved Rules</div>
+                  {violationDiff.resolvedViolations.length === 0 ? (
+                    <div className="text-emerald-800/70">None yet</div>
+                  ) : (
+                    <ul className="space-y-0.5 text-emerald-900 list-disc pl-3.5">
+                      {violationDiff.resolvedViolations.slice(0, 5).map((v) => (
+                        <li key={v.id} className="truncate">
+                          {v.title}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-2">
+                  <div className="font-semibold text-amber-950 mb-1">Remaining Open</div>
+                  {violationDiff.remainingViolations.length === 0 ? (
+                    <div className="text-emerald-700 font-medium">All rules compliant</div>
+                  ) : (
+                    <ul className="space-y-0.5 text-amber-900 list-disc pl-3.5">
+                      {violationDiff.remainingViolations.slice(0, 5).map((v) => (
+                        <li key={v.id} className="truncate">
+                          {v.title}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Bot className="w-4 h-4 text-sky-700" />
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  Adaption AI Trade-Study Narrative
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleAiExplain()}
+                disabled={aiExplainLoading}
+                className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                {aiExplainLoading ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Bot className="w-3 h-3" />
+                )}
+                <span>Explain Deltas with AI</span>
+              </button>
+            </div>
+
+            {aiExplainError && (
+              <div className="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-950">
+                {aiExplainError}
+              </div>
+            )}
+
+            {aiExplain ? (
+              <div className="space-y-2 text-[11px]">
+                <p className="text-[var(--text-primary)] leading-relaxed">{aiExplain.verdictSummary}</p>
+                {aiExplain.keyImprovements.length > 0 && (
+                  <div>
+                    <div className="font-semibold text-emerald-800 mb-0.5">Key Improvements</div>
+                    <ul className="list-disc pl-4 text-[var(--text-secondary)] space-y-0.5">
+                      {aiExplain.keyImprovements.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {aiExplain.tradeOffs.length > 0 && (
+                  <div>
+                    <div className="font-semibold text-amber-900 mb-0.5">Trade-Offs</div>
+                    <ul className="list-disc pl-4 text-[var(--text-secondary)] space-y-0.5">
+                      {aiExplain.tradeOffs.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="text-[10px] font-mono-telemetry text-[var(--text-muted)]">
+                  {aiExplain.usage.model} • {aiExplain.usage.latencyMs}ms • ~
+                  {aiExplain.usage.estimatedCredits.toFixed(5)} cr
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                Click <strong>Explain Deltas with AI</strong> to generate a grounded NASA-STD-3001 engineering summary explaining the exact calculated score, NHV, egress, acoustic, and mass trade-offs between Baseline A and Candidate B.
+              </p>
+            )}
           </div>
         </div>
       </div>

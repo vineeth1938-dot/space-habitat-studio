@@ -1,0 +1,47 @@
+{
+  "generatedAtUtc": "2026-12-11T16:50:24.485Z",
+  "uniqueScenarios": 403,
+  "duplicatesDropped": 27,
+  "trainEvalScenarioOverlapCount": 0,
+  "counts": {
+    "pilotTrain": 100,
+    "pilotEval": 20,
+    "sftTrain": 1384,
+    "sftEval": 228,
+    "meetsAutoScientistMin1000Rows": true
+  },
+  "distributions": {
+    "byTaskType": {
+      "copilot_qa": 403,
+      "safety_audit": 403,
+      "layout_fix": 403,
+      "nl_to_spec": 403
+    },
+    "byGravity": {
+      "0g": 816,
+      "1/6g": 388,
+      "3/8g": 408
+    },
+    "byHullType": {
+      "rigid_cylinder": 776,
+      "inflatable": 424,
+      "surface_dome": 412
+    },
+    "byDecks": {
+      "1-deck": 404,
+      "2-deck": 476,
+      "3-deck": 732
+    }
+  },
+  "verifiedSources": [
+    "NASA-STD-3001 Vol 2 Rev C/D [V2 6078/6079] Acoustics",
+    "NASA-STD-3001 Vol 2 [V2 6095] Radiation & TransHab Water-Wall",
+    "NASA-STD-3001 Vol 2 §6.2 CO2 IMV Ventilation",
+    "NASA-STD-3001 Vol 2 §7.4 Bio-Contamination Separation (≥3.0m)",
+    "NASA-STD-3001 Vol 2 §8.2 Net Habitable Volume & NASA/TM-2015-218564",
+    "NASA-STD-3001 Vol 2 Table 8.7-1 Illuminance (≥108 lux & circadian buffer)",
+    "NASA-STD-3001 Vol 2 [V2 8011] Microgravity Local-Vertical Reference",
+    "NASA HIDH (NASA/SP-2010-3407) & ESA Columbus Acoustic Heritage"
+  ],
+  "disclaimer": "All examples are deterministically labeled synthetic engineering trajectories derived from the local NASA-STD-3001 rule engine, A* egress solver, and Auto-Optimize engine—NOT real NASA flight data or formal certification labels."
+}
