@@ -14,6 +14,15 @@ Use **Geom** for dimensions and footprint presets. The custom outline editor sup
 
 Keep units and wall/deck measurements consistent. Narrow passages, holes and wall offsets can reduce usable area. Existing rooms and locked modules may prevent a proposed boundary from being applied. Supported geometry is bounded by the editor's validation and computational limits; it is not arbitrary sculpted 3D CAD.
 
+## Budget and materials synthesizer (`Budget Build`)
+
+Open **Budget Build** in the top bar (or **Open Budget Builder** inside **Geom**) to synthesize a complete habitat layout, material stack, life-support configuration and itemized Bill of Materials (BOM) for a target USD program budget:
+
+1. **Choose mission & budget inputs:** set your target budget (`$M`), crew size (`2–12`), duration (`7–1000` days), emergency reserve days, destination gravity (`0g` Orbital, `1/6g` Lunar or `3/8g` Mars), launch architecture and optional footprint shape.
+2. **Material selection policy:** keep hull pressure-shell (`Al-Li 2195`, `Kevlar/Vectran`, `CFRP Composite`, `Ti-6Al-4V` or surface-only `ISRU Sintered Regolith`), interior partitions (`Al Isogrid`, `Nomex Honeycomb` or `Acoustic Aerogel`) and radiation shielding (`HDPE`, `H2O Bladders`, `Borated PE` or surface-only `ISRU Regolith Berm`) on auto or override individual choices.
+3. **Review trade-offs & honest infeasibility warnings:** compare `Recommended Fit`, `Lowest Total Cost` and `Highest Shielding` options alongside the itemized BOM table. If a target budget is below the lowest physical configuration without removing required crew volume or life-support mass, an amber banner reports the gap and minimum modeled budget.
+4. **Apply with Undo & Compare:** click **Apply Complete Habitat** to update geometry, materials, resources, 3D shell appearance and rooms together while recording an Undo step and pre/post Compare snapshots. Exported HTML/JSON reports include the configured BOM breakdown. USD estimates are parametric planning figures, not procurement quotes.
+
 ## Resources and endurance
 
 **Resource adequacy** compares the supplies and life-support equipment configured in a study with the crew's modeled demand over time. It is separate from spatial habitability.
