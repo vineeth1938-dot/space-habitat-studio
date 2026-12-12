@@ -11,9 +11,10 @@ export type ZoneType =
   | 'exercise'
   | 'eclss'
   | 'medical'
+  | 'work'
   | 'airlock'
   | 'storm_shelter'
-  | 'stowage'
+  | 'storage'
   | 'custom';
 
 export type DrillScenario = 'none' | 'hull_breach' | 'eclss_failure' | 'solar_particle_event';
@@ -552,6 +553,10 @@ export interface OptimizationSummary {
   violationsFixed: number;
   beforeWorstEgressM: number;
   afterWorstEgressM: number;
+  beforeEgressReachable?: boolean | null;
+  afterEgressReachable?: boolean | null;
+  beforeEgressAssessed?: boolean;
+  afterEgressAssessed?: boolean;
   elapsedMs: number;
   iterations: number;
   previousZones: ZoneNode[];

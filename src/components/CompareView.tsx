@@ -17,6 +17,11 @@ import {
 import { AiCompareExplainResponse } from '../types/ai';
 import { LayoutSnapshot } from '../types/habitat';
 import { computeZoneChangesDiff, diffViolations } from '../engine/aiActionValidator';
+import {
+  egressEndpointFromReport,
+  formatEgressEndpoint,
+  formatEgressTransition,
+} from '../engine/egressSummary';
 import { explainCompareTradeStudy } from '../services/aiClient';
 import { LIVE_SNAPSHOT_ID, useHabitatStore } from '../store/habitatStore';
 import {
@@ -34,7 +39,7 @@ interface MetricRow {
   delta: number;
   unit: string;
   higherIsBetter: boolean;
-  specialDelta?: { text: string; tone: 'good' | 'bad' };
+  specialDelta?: { text: string; tone: 'good' | 'bad' | 'neutral' };
 }
 
 export const CompareView: React.FC = () => {
@@ -134,21 +139,22 @@ export const CompareView: React.FC = () => {
     }
   };
 
-  const leftReachable = leftSnap.report.egress.overallReachable;
-  const rightReachable = rightSnap.report.egress.overallReachable;
+  const leftEgressEndpoint = egressEndpointFromReport(leftSnap.report.egress);
+  const rightEgressEndpoint = egressEndpointFromReport(rightSnap.report.egress);
+  const egressComparison = formatEgressTransition(leftEgressEndpoint, rightEgressEndpoint, true);
+  const bothEgressReachable =
+    egressComparison.beforeState === 'reachable' && egressComparison.afterState === 'reachable';
   const scoreDelta = rightSnap.report.score - leftSnap.report.score;
   const leftOpenViolations = leftSnap.report.criticalCount + leftSnap.report.warningCount;
   const rightOpenViolations = rightSnap.report.criticalCount + rightSnap.report.warningCount;
   const violationsResolved = leftOpenViolations - rightOpenViolations;
-  const egressTimeSavedSec =
-    leftReachable && rightReachable
-      ? Number(
-          (
-            leftSnap.report.egress.worstCaseTimeSec -
-            rightSnap.report.egress.worstCaseTimeSec
-          ).toFixed(1)
-        )
-      : 0;
+  const egressTimeSavedSec = bothEgressReachable
+    ? Number(
+        (
+          leftSnap.report.egress.worstCaseTimeSec - rightSnap.report.egress.worstCaseTimeSec
+        ).toFixed(1)
+      )
+    : 0;
   const volDeltaM3 = Number(
     (rightSnap.report.grossVolumeM3 - leftSnap.report.grossVolumeM3).toFixed(1)
   );
@@ -157,15 +163,29 @@ export const CompareView: React.FC = () => {
     (rightSnap.report.estimatedLaunchCostM - leftSnap.report.estimatedLaunchCostM).toFixed(1)
   );
   let egressSpecialDelta: MetricRow['specialDelta'] | undefined;
-  if (!leftReachable && rightReachable) {
-    egressSpecialDelta = { text: '✓ UNBLOCKED', tone: 'good' };
-  } else if (leftReachable && !rightReachable) {
-    egressSpecialDelta = { text: '✗ BLOCKED', tone: 'bad' };
+  if (
+    egressComparison.beforeState === 'blocked' &&
+    egressComparison.afterState === 'reachable'
+  ) {
+    egressSpecialDelta = { text: 'Blocked → Reachable', tone: 'good' };
+  } else if (egressComparison.afterState === 'blocked') {
+    const prefix =
+      egressComparison.beforeState === 'reachable'
+        ? 'Reachable → Blocked'
+        : egressComparison.beforeState === 'unassessed'
+          ? 'Not assessed → Blocked'
+          : 'Blocked → Blocked';
+    egressSpecialDelta = { text: prefix, tone: 'bad' };
+  } else if (
+    egressComparison.beforeState === 'unassessed' ||
+    egressComparison.afterState === 'unassessed'
+  ) {
+    egressSpecialDelta = { text: egressComparison.valueText, tone: 'neutral' };
   }
 
   const rows: MetricRow[] = [
     {
-      label: 'Mission Readiness Score',
+      label: 'Modeled layout score',
       aVal: `${leftSnap.report.score} / 100`,
       bVal: `${rightSnap.report.score} / 100`,
       delta: rightSnap.report.score - leftSnap.report.score,
@@ -237,21 +257,16 @@ export const CompareView: React.FC = () => {
     },
     {
       label: 'Worst-Case A* Egress Distance',
-      aVal: leftReachable
-        ? `${leftSnap.report.egress.worstCaseDistanceM.toFixed(1)} m`
-        : 'BLOCKED',
-      bVal: rightReachable
-        ? `${rightSnap.report.egress.worstCaseDistanceM.toFixed(1)} m`
-        : 'BLOCKED',
-      delta:
-        leftReachable && rightReachable
-          ? Number(
-              (
-                rightSnap.report.egress.worstCaseDistanceM -
-                leftSnap.report.egress.worstCaseDistanceM
-              ).toFixed(1)
-            )
-          : 0,
+      aVal: formatEgressEndpoint(leftEgressEndpoint),
+      bVal: formatEgressEndpoint(rightEgressEndpoint),
+      delta: bothEgressReachable
+        ? Number(
+            (
+              rightSnap.report.egress.worstCaseDistanceM -
+              leftSnap.report.egress.worstCaseDistanceM
+            ).toFixed(1)
+          )
+        : 0,
       unit: 'm',
       higherIsBetter: false,
       specialDelta: egressSpecialDelta,
@@ -409,7 +424,7 @@ export const CompareView: React.FC = () => {
       </div>
 
       {/* Split-Screen Previews + Judge Summary Card + Delta Table */}
-      <div className="flex-1 flex flex-col overflow-y-auto p-4 gap-4">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
         {/* Upgraded "Before vs. After" Judge Comparison Card */}
         <div
           data-testid="judge-comparison-card"
@@ -417,7 +432,7 @@ export const CompareView: React.FC = () => {
         >
           <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
             <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-              Modeled Design Score Delta
+              Modeled layout score delta
             </div>
             <div className="mt-1 flex items-baseline gap-2 font-mono-telemetry">
               <span className="text-lg font-bold text-[var(--text-primary)]">
@@ -435,35 +450,59 @@ export const CompareView: React.FC = () => {
               </span>
             </div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-              {leftSnap.name} vs {rightSnap.name}
+              {leftSnap.name} vs {rightSnap.name} • Layout rules only
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
             <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-              Worst A* Egress &amp; Time Saved
+              Worst A* Egress &amp; Transit Time
             </div>
-            <div className="mt-1 font-mono-telemetry text-base font-bold text-[var(--text-primary)]">
-              {!leftReachable && rightReachable ? (
-                <span className="text-emerald-700">
-                  UNBLOCKED → {rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (
-                  {rightSnap.report.egress.worstCaseTimeSec}s)
-                </span>
-              ) : rightReachable ? (
-                <span>
-                  {rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (
-                  {rightSnap.report.egress.worstCaseTimeSec}s)
-                </span>
-              ) : (
-                <span className="text-rose-700">BLOCKED</span>
-              )}
+            <div className="mt-1 font-mono-telemetry text-sm font-bold text-[var(--text-primary)]">
+              <span
+                className={
+                  egressComparison.afterState === 'blocked'
+                    ? 'text-rose-700'
+                    : egressComparison.tone === 'success'
+                      ? 'text-emerald-700'
+                      : egressComparison.tone === 'warning'
+                        ? 'text-amber-800'
+                        : 'text-[var(--text-primary)]'
+                }
+              >
+                {egressComparison.valueText}
+              </span>
             </div>
-            <div className="text-[11px] font-mono-telemetry text-emerald-700 mt-0.5">
-              {!leftReachable && rightReachable
+            <div
+              className={`text-[11px] font-mono-telemetry mt-0.5 ${
+                egressComparison.afterState === 'blocked'
+                  ? 'text-rose-700 font-semibold'
+                  : egressComparison.beforeState === 'blocked' &&
+                      egressComparison.afterState === 'reachable'
+                    ? 'text-emerald-700'
+                    : bothEgressReachable
+                      ? egressTimeSavedSec > 0
+                        ? 'text-emerald-700'
+                        : egressTimeSavedSec < 0
+                          ? 'text-amber-800'
+                          : 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              {egressComparison.beforeState === 'blocked' &&
+              egressComparison.afterState === 'reachable'
                 ? 'Restored 100% emergency corridor clearance'
-                : leftReachable && rightReachable
-                  ? `${egressTimeSavedSec >= 0 ? `${egressTimeSavedSec}s faster` : `${Math.abs(egressTimeSavedSec)}s slower`} vs Baseline (${leftSnap.report.egress.worstCaseTimeSec}s)`
-                  : 'Clear corridor to restore egress'}
+                : bothEgressReachable
+                  ? egressTimeSavedSec > 0
+                    ? `${egressTimeSavedSec}s faster vs Baseline (${leftSnap.report.egress.worstCaseTimeSec}s)`
+                    : egressTimeSavedSec < 0
+                      ? `${Math.abs(egressTimeSavedSec)}s slower vs Baseline (${leftSnap.report.egress.worstCaseTimeSec}s)`
+                      : `Unchanged transit time (${leftSnap.report.egress.worstCaseTimeSec}s)`
+                  : egressComparison.afterState === 'blocked'
+                    ? 'Emergency corridor blocked — clear path to restore egress'
+                    : egressComparison.afterState === 'reachable'
+                      ? 'Baseline egress unassessed'
+                      : 'No occupied-zone egress routes assessed'}
             </div>
           </div>
 
@@ -527,7 +566,7 @@ export const CompareView: React.FC = () => {
             <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
               {rightSnap.report.resources?.assessed
                 ? `Status: ${rightSnap.report.resources.status.replace('_', ' ')}`
-                : 'Separate from modeled design score'}
+                : 'Separate from modeled layout score'}
             </div>
           </div>
         </div>
@@ -577,6 +616,8 @@ export const CompareView: React.FC = () => {
                   )}
 
                   <span
+                    title="Modeled layout score (layout rules only)"
+                    aria-label={`Modeled layout score ${snap.report.score} of 100`}
                     className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${
                       snap.report.score >= 85
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -674,7 +715,9 @@ export const CompareView: React.FC = () => {
                   const deltaColor = row.specialDelta
                     ? row.specialDelta.tone === 'good'
                       ? 'text-emerald-700'
-                      : 'text-rose-700'
+                      : row.specialDelta.tone === 'bad'
+                        ? 'text-rose-700'
+                        : 'text-[var(--text-secondary)]'
                     : improved === null
                       ? 'text-[var(--text-muted)]'
                       : improved
@@ -697,8 +740,10 @@ export const CompareView: React.FC = () => {
                           <span className="inline-flex items-center gap-1">
                             {row.specialDelta.tone === 'good' ? (
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                            ) : (
+                            ) : row.specialDelta.tone === 'bad' ? (
                               <XCircle className="w-3.5 h-3.5" />
+                            ) : (
+                              <Minus className="w-3.5 h-3.5" />
                             )}
                             <span>{row.specialDelta.text}</span>
                           </span>
@@ -850,14 +895,16 @@ export const CompareView: React.FC = () => {
                     </ul>
                   </div>
                 )}
-                <div className="text-[10px] font-mono-telemetry text-[var(--text-muted)]">
-                  {aiExplain.usage.model} • {aiExplain.usage.latencyMs}ms • ~
-                  {aiExplain.usage.estimatedCredits.toFixed(5)} cr
-                </div>
+                <details className="text-[11px] text-[var(--text-secondary)]">
+                  <summary className="cursor-pointer font-semibold">Technical details</summary>
+                  <p className="mt-1 font-mono-telemetry">
+                    {aiExplain.usage.model} · {aiExplain.usage.latencyMs} ms · {aiExplain.usage.estimatedCredits.toFixed(5)} estimated credits
+                  </p>
+                </details>
               </div>
             ) : (
               <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Click <strong>Explain Deltas with AI</strong> to generate a grounded NASA-STD-3001 engineering summary explaining the exact calculated score, NHV, egress, acoustic, and mass trade-offs between Baseline A and Candidate B.
+                Click <strong>Explain Deltas with AI</strong> to generate a grounded NASA-STD-3001 engineering summary explaining the exact modeled layout score, NHV, egress, acoustic, and mass trade-offs between Baseline A and Candidate B.
               </p>
             )}
           </div>

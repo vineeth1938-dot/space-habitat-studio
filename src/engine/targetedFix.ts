@@ -696,7 +696,7 @@ export function applyTargetedRuleFix(
     const minArea = (mission.crewSize * 1.55) / cat.defaultZHeight;
     const w = Math.max(cat.defaultWidth, snapToGrid(Math.ceil(Math.sqrt(minArea * 1.2) * 4) / 4));
     const h = Math.max(cat.defaultHeight, snapToGrid(Math.ceil((minArea / w) * 4) / 4));
-    const waterMass = zones.filter((z) => z.type === 'stowage' || z.type === 'eclss');
+    const waterMass = zones.filter((z) => z.type === 'storage' || z.type === 'eclss');
     const res = placeNewRequiredZone(
       mission,
       zones,
@@ -896,7 +896,7 @@ export function applyTargetedRuleFix(
     }
   }
 
-  // 15. Circadian Light-Spill or Low Stowage Illuminance (keep module on its current deck!)
+  // 15. Circadian Light-Spill or Low Storage Illuminance (keep module on its current deck!)
   if (violationId === 'light-circadian-spill' || violationId === 'light-corridor-low') {
     const moverId =
       violationId === 'light-circadian-spill'
@@ -907,8 +907,8 @@ export function applyTargetedRuleFix(
         : violation.affectedZoneIds[0];
     const mover = zones.find((z) => z.id === moverId && !z.locked);
     if (mover) {
-      // If Stowage is on a deck with zero >=180-lux lit bays, add a lit Science/Medical bay on that deck
-      // instead of pulling the Stowage rack off its current deck!
+      // If Storage is on a deck with zero >=180-lux lit bays, add a lit Science/Medical bay on that deck
+      // instead of pulling the Storage rack off its current deck!
       const sameDeckLit = zones.filter(
         (z) => z.deck === mover.deck && getZoneEffectiveCatalog(z).illuminanceLux >= 180
       );

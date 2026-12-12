@@ -1,35 +1,20 @@
-import React, { useEffect, useState } from 'react';
-import {
-  AlertCircle,
-  AlertTriangle,
-  Bot,
-  Check,
-  CheckCircle2,
-  Eye,
-  Loader2,
-  RefreshCw,
-  RotateCcw,
-  Send,
-  ShieldAlert,
-  Sparkles,
-  Wand2,
-  Wrench,
-  X,
-} from 'lucide-react';
-import {
-  AiFinding,
-  AiFindingSeverity,
-  CopilotMessage,
-  NlGenerateResponse,
-  SafetyAnalysisResponse,
-  ValidatedAiAction,
-} from '../types/ai';
+import { useEffect, useRef, useState } from 'react';
+import { ZONE_CATALOG } from '../data/zoneCatalog';
 import { RECORDED_SYNTHETIC_BENCHMARK } from '../data/engineeringReferences';
 import {
+  buildHabitatFromNaturalSpec,
+  buildHybridOptimizationProposal,
+  computeZoneChangesDiff,
+  diffViolations,
   generateDeterministicSafetyFindings,
   NON_CERTIFICATION_DISCLAIMER,
+  sizeCopilotResources,
+  validateActionBatch,
   validateAndSimulateAiAction,
+  verifyAiHardConstraints,
 } from '../engine/aiActionValidator';
+import { evaluateHabitat } from '../engine/ruleEngine';
+import { egressEndpointFromReport, formatEgressTransition } from '../engine/egressSummary';
 import {
   askHabitatCopilot,
   generateHabitatFromNaturalLanguage,
@@ -37,1133 +22,510 @@ import {
   runAiSafetyAnalysis,
 } from '../services/aiClient';
 import { useHabitatStore } from '../store/habitatStore';
+import { AiFinding, AiProposalCandidate, CopilotMessage, ValidatedAiAction } from '../types/ai';
+import { GravityRegime, MissionConfig, ZoneNode } from '../types/habitat';
+import { Floorplan2D } from './Floorplan2D';
 
-type CopilotSubTab = 'chat' | 'safety' | 'optimize' | 'generate';
+const primaryButton = 'rounded-md bg-sky-700 px-2.5 py-2 text-xs font-semibold text-white hover:bg-sky-800 focus-visible:outline-sky-600 disabled:opacity-50';
+const quietButton = 'rounded-md border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold hover:bg-sky-50 focus-visible:outline-sky-600 disabled:opacity-50';
+const field = 'w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs focus-visible:outline-sky-600';
 
-const SUGGESTED_QUESTIONS = [
-  'Why is my compliance score low?',
-  'Is this suitable for 6 crew for 180 days?',
-  'Where should I move the Exercise bay?',
-  'How can I improve privacy & egress?',
-];
+const budgetCurrency = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
 
-const EXAMPLE_NL_PROMPTS = [
-  'Design a Mars habitat for 6 astronauts for a 180-day mission with 3 decks, prioritizing privacy, efficient storage, and emergency accessibility.',
-  'Create a 2-deck Lunar surface dome for 4 crew over 365 days with high solar-storm shielding.',
-];
+const tools = [
+  { key: 'optimize', label: 'Optimize' },
+  { key: 'safety', label: 'Safety review' },
+  { key: 'chat', label: 'Ask AI' },
+  { key: 'generate', label: 'Generate' },
+] as const;
 
-function provenanceBadge(prov: AiFinding['provenance']) {
-  if (prov === 'verified_rule') {
-    return {
-      label: 'Verified Rule',
-      cls: 'bg-sky-50 text-sky-800 border-sky-200',
-    };
-  }
-  if (prov === 'engineering_assumption') {
-    return {
-      label: 'Eng. Assumption',
-      cls: 'bg-amber-50 text-amber-800 border-amber-200',
-    };
-  }
-  return {
-    label: 'AI Advice',
-    cls: 'bg-violet-50 text-violet-800 border-violet-200',
-  };
-}
-
-function severityPill(sev: AiFindingSeverity) {
-  if (sev === 'critical') return 'bg-rose-100 text-rose-800 border-rose-200';
-  if (sev === 'high') return 'bg-orange-100 text-orange-800 border-orange-200';
-  if (sev === 'medium') return 'bg-amber-100 text-amber-800 border-amber-200';
-  return 'bg-slate-100 text-slate-700 border-slate-200';
-}
-
-export const AiCopilotPanel: React.FC = () => {
-  const {
-    mission,
-    zones,
-    report,
-    activeDeck,
-    aiStatus,
-    aiProposal,
-    lastRuleFix,
-    refreshAiStatus,
-    highlightZones,
-    applyValidatedAiAction,
-    runAutoOptimize,
-    undoRuleFix,
-    setAiProposal,
-    acceptAiProposal,
-    rejectAiProposal,
-    undo,
-    setActiveView,
-  } = useHabitatStore();
-
-  const [subTab, setSubTab] = useState<CopilotSubTab>('chat');
-
-  // Chat state
-  const [messages, setMessages] = useState<CopilotMessage[]>([]);
-  const [questionInput, setQuestionInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
-
-  // Safety analysis state
-  const [safetyData, setSafetyData] = useState<SafetyAnalysisResponse | null>(null);
-  const [safetyLoading, setSafetyLoading] = useState(false);
-  const [safetyError, setSafetyError] = useState<string | null>(null);
-  const [localSafetyRun, setLocalSafetyRun] = useState(false);
-
-  // AI Optimize state
-  const [optGoal, setOptGoal] = useState('');
-  const [optLoading, setOptLoading] = useState(false);
-  const [optError, setOptError] = useState<string | null>(null);
-  const [optPreviewActive, setOptPreviewActive] = useState(false);
-
-  // Natural Language Generate state
-  const [nlPrompt, setNlPrompt] = useState('');
-  const [nlLoading, setNlLoading] = useState(false);
-  const [nlError, setNlError] = useState<string | null>(null);
-  const [nlResult, setNlResult] = useState<NlGenerateResponse | null>(null);
-  const [clarifyCrew, setClarifyCrew] = useState('6');
-  const [clarifyDays, setClarifyDays] = useState('180');
-  const [clarifyGravity, setClarifyGravity] = useState<'0g' | '1/6g' | '3/8g'>('3/8g');
-  const [clarifyDecks, setClarifyDecks] = useState('3');
-
+function ProposalPreview({ proposal, stale, onAccept, onReject }: {
+  proposal: AiProposalCandidate;
+  stale: boolean;
+  onAccept: () => void;
+  onReject: () => void;
+}) {
+  const title = useRef<HTMLHeadingElement>(null);
+  const [deck, setDeck] = useState(proposal.changes[0]?.after.deck ?? 0);
   useEffect(() => {
-    void refreshAiStatus();
-  }, [refreshAiStatus]);
+    title.current?.focus();
+  }, []);
 
-  const isLiveAiReady = Boolean(aiStatus?.backendReachable && aiStatus?.adaptionConfigured);
+  const egressTransition = formatEgressTransition(
+    egressEndpointFromReport(proposal.beforeReport.egress),
+    egressEndpointFromReport(proposal.afterReport.egress)
+  );
+  const egressCls =
+    egressTransition.tone === 'danger'
+      ? 'text-rose-800'
+      : egressTransition.tone === 'warning'
+        ? 'text-amber-900'
+        : egressTransition.tone === 'success'
+          ? 'text-emerald-800'
+          : 'text-slate-700';
 
-  const renderValidatedActionCard = (rawAct: ValidatedAiAction, key: string) => {
-    // Re-validate live against current zones so button state stays accurate after edits
-    const liveCheck = rawAct.valid
-      ? validateAndSimulateAiAction(mission, zones, rawAct.action, activeDeck)
-      : rawAct;
-
-    if (!liveCheck.valid) {
-      return (
-        <div
-          key={key}
-          className="rounded-lg border border-rose-200 bg-rose-50/70 p-2 text-[10.5px] text-rose-900 space-y-0.5"
-        >
-          <div className="font-semibold flex items-center gap-1">
-            <AlertCircle className="w-3 h-3 shrink-0" />
-            <span>Rejected Invalid AI Suggestion</span>
-          </div>
-          <p className="text-[10px] leading-snug">{liveCheck.rejectionReason}</p>
-        </div>
-      );
-    }
-
-    const actionZoneId =
-      'zoneId' in liveCheck.action && liveCheck.action.zoneId ? liveCheck.action.zoneId : null;
-
-    return (
-      <div
-        key={key}
-        className="rounded-lg border border-sky-200 bg-sky-50/70 p-2 text-[11px] space-y-1.5"
-      >
-        <div className="flex items-start justify-between gap-1.5">
-          <span className="font-medium text-slate-900 leading-snug">{liveCheck.actionSummary}</span>
-          <span
-            className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-mono-telemetry font-bold ${
-              liveCheck.scoreDelta >= 0
-                ? 'bg-emerald-100 text-emerald-800'
-                : 'bg-amber-100 text-amber-800'
-            }`}
-          >
-            {liveCheck.scoreDelta >= 0 ? '+' : ''}
-            {liveCheck.scoreDelta} pts
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {actionZoneId && (
-            <button
-              type="button"
-              onClick={() => highlightZones([actionZoneId], true)}
-              className="px-2 py-1 rounded-md bg-white hover:bg-slate-50 border border-[var(--border-subtle)] text-[10.5px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Eye className="w-3 h-3" />
-              <span>Highlight</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => applyValidatedAiAction(liveCheck)}
-            className="flex-1 py-1 px-2 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors"
-          >
-            <Wrench className="w-3 h-3" />
-            <span>Apply Fix</span>
-          </button>
-        </div>
+  return (
+    <section aria-label="Proposed layout preview" className="space-y-2 rounded-lg border border-sky-300 bg-white p-2.5">
+      <h3 ref={title} tabIndex={-1} className="text-sm font-semibold">Preview {proposal.title.toLowerCase()}</h3>
+      <p>{proposal.strategySummary}</p>
+      <p className="font-semibold" aria-label="Score comparison">
+        Modeled layout score {proposal.beforeReport.score} → {proposal.afterReport.score} / 100
+        <span className="block font-normal text-slate-600">{proposal.afterReport.criticalCount} critical · {proposal.afterReport.warningCount} warnings in proposal</span>
+        <span className={`block font-normal ${egressCls}`}>{egressTransition.label}</span>
+      </p>
+      {proposal.afterMission.hull.decks > 1 && (
+        <label className="flex items-center gap-2">
+          Preview deck
+          <select value={deck} className={quietButton} onChange={(event) => setDeck(Number(event.currentTarget.value))}>
+            {Array.from({ length: proposal.afterMission.hull.decks }, (_, index) => (
+              <option value={index} key={index}>Deck {index + 1}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      <div className="relative h-40 overflow-hidden rounded-lg border border-slate-200 bg-[var(--surface-canvas)]">
+        <Floorplan2D missionOverride={proposal.afterMission} zonesOverride={proposal.afterZones}
+          reportOverride={proposal.afterReport} deckOverride={deck} compact readonly />
       </div>
-    );
+      {proposal.resourceImpactSummary && <p>{proposal.resourceImpactSummary}</p>}
+      {proposal.changes.length > 0 && (
+        <details>
+          <summary className="cursor-pointer font-semibold">Zone changes ({proposal.changes.length})</summary>
+          <ul className="space-y-1 pt-1">
+            {proposal.changes.map((change) => (
+              <li key={change.zoneId}>
+                {change.label} · {change.changeType.replace('_', ' ')} · Deck {change.after.deck + 1}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {(proposal.hardConstraintChecks || proposal.acceptedActions || proposal.rejectedActions || proposal.usage) && (
+        <details className="text-slate-700">
+          <summary className="cursor-pointer font-semibold">Validation details</summary>
+          <ul className="space-y-1 pt-1">
+            {proposal.hardConstraintChecks?.map((check) => <li key={check.name}>{check.name} · {check.detail}</li>)}
+            {proposal.acceptedActions?.map((action, index) => <li key={`ok-${index}`}>Accepted · {action.actionSummary}</li>)}
+            {proposal.rejectedActions?.map((action, index) => <li key={`reject-${index}`}>Rejected · {action.rejectionReason ?? action.actionSummary}</li>)}
+            {proposal.sourceBackedNotes?.map((note) => <li key={note}>Modeled · {note}</li>)}
+            {proposal.aiAdviceNotes?.map((note) => <li key={note}>AI advice · {note}</li>)}
+            {proposal.deterministicBaseline && <li>Local baseline score {proposal.deterministicBaseline.score}/100</li>}
+            {proposal.usage && <li>Model {proposal.usage.model} · {proposal.usage.latencyMs} ms</li>}
+          </ul>
+        </details>
+      )}
+      {stale && <p role="status" className="text-amber-900">The layout changed after this preview. Reject it and run the tool again.</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={stale} onClick={onAccept} className={primaryButton}>Accept changes</button>
+        <button type="button" onClick={onReject} className={quietButton}>Reject</button>
+      </div>
+    </section>
+  );
+}
+
+export function AiCopilotPanel() {
+  const store = useHabitatStore();
+  const { mission, zones, report, activeDeck, aiStatus } = store;
+  const isLiveReady = Boolean(aiStatus?.backendReachable && aiStatus.adaptionConfigured);
+  const [mode, setMode] = useState<(typeof tools)[number]['key']>('optimize');
+  const [pending, setPending] = useState<AiProposalCandidate | null>(null);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [goal, setGoal] = useState('');
+  const [includeResources, setIncludeResources] = useState(false);
+  const [findings, setFindings] = useState<{ mission: MissionConfig; zones: ZoneNode[]; notes: AiFinding[] }>();
+  const [chat, setChat] = useState<CopilotMessage[]>([]);
+  const [question, setQuestion] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const [questions, setQuestions] = useState<string[]>([]);
+  const [clarify, setClarify] = useState({ crewSize: 4, durationDays: 180, gravity: '0g' as GravityRegime, decks: 2 });
+
+  const isCurrent = () => {
+    const current = useHabitatStore.getState();
+    return current.mission === mission && current.zones === zones;
   };
+  const stale = pending !== null && (pending.beforeMission !== mission || pending.beforeZones !== zones);
 
-  const handleSendQuestion = async (overrideQ?: string) => {
-    const q = (overrideQ ?? questionInput).trim();
-    if (!q || chatLoading) return;
-    setQuestionInput('');
-
-    const userMsg: CopilotMessage = {
-      id: `u-${Date.now().toString(36)}`,
-      role: 'user',
-      content: q,
-      timestamp: Date.now(),
-    };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setChatLoading(true);
-
+  const run = async (task: () => void | Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setNotice('');
     try {
-      const resp = await askHabitatCopilot({
-        question: q,
-        mission,
-        zones,
-        activeDeck,
-        history: messages
-          .filter((m) => !m.error && m.content.trim().length > 0)
-          .slice(-8)
-          .map((m) => ({
-            role: m.role,
-            content: m.content.trim().slice(0, 1500),
-          })),
-      });
-      const assistantMsg: CopilotMessage = {
-        id: `a-${Date.now().toString(36)}`,
-        role: 'assistant',
-        content: resp.answer,
-        timestamp: Date.now(),
-        findings: resp.findings,
-        actions: [...resp.validatedActions, ...resp.rejectedActions],
-        references: resp.references,
-        usage: resp.usage,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
-      void refreshAiStatus();
-    } catch (err) {
-      const errMsg: CopilotMessage = {
-        id: `e-${Date.now().toString(36)}`,
-        role: 'assistant',
-        content: '',
-        timestamp: Date.now(),
-        error: err instanceof Error ? err.message : 'Adaption Copilot request failed.',
-      };
-      setMessages((prev) => [...prev, errMsg]);
+      // Let the progress state paint before local layout evaluation.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      await task();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The operation could not complete.');
     } finally {
-      setChatLoading(false);
+      setBusy(false);
     }
   };
 
-  const handleRunSafety = async () => {
-    setSafetyError(null);
-    setSafetyData(null);
-    if (!isLiveAiReady) {
-      setLocalSafetyRun(true);
+  const stage = (
+    title: string, strategySummary: string, afterMission: MissionConfig, afterZones: ZoneNode[],
+    details?: Partial<AiProposalCandidate>
+  ) => {
+    if (!isCurrent()) {
+      setNotice('The layout changed while the tool was running. Run it again on the current layout.');
       return;
     }
-    setLocalSafetyRun(false);
-    setSafetyLoading(true);
-    try {
-      const resp = await runAiSafetyAnalysis({ mission, zones, activeDeck });
-      setSafetyData(resp);
-      void refreshAiStatus();
-    } catch (err) {
-      setSafetyError(err instanceof Error ? err.message : 'Safety analysis failed.');
-    } finally {
-      setSafetyLoading(false);
-    }
-  };
-
-  const handleRunAiOptimize = async () => {
-    setOptLoading(true);
-    setOptError(null);
-    try {
-      const resp = await runAiHybridOptimize({
-        mission,
-        zones,
-        activeDeck,
-        goal: optGoal.trim() || undefined,
-      });
-      setAiProposal(resp.proposal);
-      setOptPreviewActive(false);
-      void refreshAiStatus();
-    } catch (err) {
-      setOptError(err instanceof Error ? err.message : 'AI Optimize request failed.');
-    } finally {
-      setOptLoading(false);
-    }
-  };
-
-  const handleNlGenerate = async (withClarifications = false) => {
-    if (!nlPrompt.trim() || nlLoading) return;
-    setNlLoading(true);
-    setNlError(null);
-    try {
-      const resp = await generateHabitatFromNaturalLanguage({
-        prompt: nlPrompt.trim(),
-        ...(withClarifications
-          ? {
-              clarifications: {
-                crewSize: Number(clarifyCrew) || 4,
-                durationDays: Number(clarifyDays) || 180,
-                gravity: clarifyGravity,
-                decks: Number(clarifyDecks) || 2,
-              },
-            }
-          : {}),
-      });
-      setNlResult(resp);
-      void refreshAiStatus();
-    } catch (err) {
-      setNlError(err instanceof Error ? err.message : 'Habitat synthesis failed.');
-    } finally {
-      setNlLoading(false);
-    }
-  };
-
-  const applyGeneratedCandidate = () => {
-    if (!nlResult?.candidate) return;
-    const cand = nlResult.candidate;
-    setAiProposal({
-      id: `nl-gen-${Date.now().toString(36)}`,
-      title: `Synthesize ${cand.mission.name}`,
-      strategySummary: nlResult.rationale,
+    const afterReport = evaluateHabitat(afterMission, afterZones);
+    setPending({
+      ...details,
+      id: `studio-preview-${Date.now()}`,
+      title,
+      strategySummary,
       beforeMission: mission,
       beforeZones: zones,
       beforeReport: report,
-      afterMission: cand.mission,
-      afterZones: cand.zones,
-      afterReport: cand.report,
-      changes: cand.zones.map((z) => ({
-        zoneId: z.id,
-        label: z.label,
-        changeType: 'added',
-        after: {
-          deck: z.deck,
-          x: z.x,
-          y: z.y,
-          width: z.width,
-          height: z.height,
-          rotation: z.rotation,
-        },
-        reason: 'Synthesized from natural language mission spec and optimized via Auto-Optimize.',
-      })),
-      reasons: [nlResult.rationale],
-      resolvedViolations: [],
-      remainingViolations: cand.report.violations.filter((v) => v.severity !== 'PASS'),
-      aiGuidedActionsApplied: cand.zones.length,
-      aiGuidedActionsRejected: 0,
-      disclaimer: nlResult.disclaimer,
+      afterMission,
+      afterZones,
+      afterReport,
+      reasons: details?.reasons ?? [strategySummary],
+      changes: computeZoneChangesDiff(zones, afterZones),
+      ...diffViolations(report.violations, afterReport.violations),
+      aiGuidedActionsApplied: details?.aiGuidedActionsApplied ?? 0,
+      aiGuidedActionsRejected: details?.aiGuidedActionsRejected ?? 0,
+      disclaimer: NON_CERTIFICATION_DISCLAIMER,
     });
-    acceptAiProposal();
-    setNlResult(null);
   };
 
-  const deterministicSafetyList =
-    safetyData?.findings ??
-    generateDeterministicSafetyFindings(mission, zones, report, activeDeck);
+  const previewAction = (action: ValidatedAiAction) => {
+    const verified = validateAndSimulateAiAction(mission, zones, action.action, activeDeck);
+    if (!verified.valid || !verified.previewMission || !verified.previewZones) {
+      setNotice(verified.rejectionReason ?? 'This action cannot be applied to the current layout.');
+      return;
+    }
+    stage('suggested edit', verified.actionSummary, verified.previewMission, verified.previewZones);
+  };
+
+  const optimize = (withAi: boolean) => run(async () => {
+    let proposal: AiProposalCandidate | undefined;
+    if (withAi) {
+      try {
+        proposal = (await runAiHybridOptimize({ mission, zones, activeDeck, goal: goal.trim() || undefined })).proposal;
+      } catch {
+        setNotice('AI-assisted optimization was unavailable. This preview uses the local optimizer.');
+      }
+    }
+    proposal ??= buildHybridOptimizationProposal(mission, zones, [], activeDeck);
+    const afterZones = proposal.afterZones;
+    const layoutReport = evaluateHabitat(proposal.afterMission, afterZones);
+    const validation = verifyAiHardConstraints(mission, zones, proposal.afterMission, afterZones, report, layoutReport, true);
+    if (!validation.passed) {
+      setNotice(validation.failureReasons.join(' '));
+      return;
+    }
+
+    const nextMission = includeResources ? sizeCopilotResources(proposal.afterMission, layoutReport) : proposal.afterMission;
+    const afterReport = includeResources ? evaluateHabitat(nextMission, afterZones) : layoutReport;
+    const cap = mission.materials?.targetBudgetM;
+    const candidateCost = afterReport.costBreakdown.totalProgramCostM;
+    if (cap !== undefined && candidateCost > cap) {
+      if (!isCurrent()) {
+        setNotice('The layout changed while the optimizer was running. Run it again on the current layout.');
+        return;
+      }
+      const layoutOnlyCost = layoutReport.costBreakdown.totalProgramCostM;
+      const overageUsd = (candidateCost - cap) * 1_000_000;
+      const overage = overageUsd < 0.01 ? 'less than $0.01' : budgetCurrency.format(overageUsd);
+      const budgetSolution = includeResources && layoutOnlyCost <= cap
+        ? `Uncheck “Include a life-support inventory proposal” and rerun. The layout-only candidate is estimated at ${budgetCurrency.format(layoutOnlyCost * 1_000_000)}. Existing supplies are kept.`
+        : 'To stay within the cap, review materials and launch pricing in Advanced → Materials, launch & BOM. To use a higher cap for a new build, save the layout first and open Advanced → Budget Builder.';
+      setNotice(
+        `Active budget cap ${budgetCurrency.format(cap * 1_000_000)}. Candidate estimate ${budgetCurrency.format(candidateCost * 1_000_000)}. Over budget by ${overage}. ${budgetSolution}`
+      );
+      return;
+    }
+    const changes = computeZoneChangesDiff(zones, afterZones);
+    const resourcesChanged = JSON.stringify(nextMission.resources) !== JSON.stringify(mission.resources);
+    if (!changes.length && !resourcesChanged) {
+      setNotice('The optimizer found no validated layout or resource changes.');
+      return;
+    }
+    const source = proposal.usage && proposal.optimizationWinner !== 'deterministic_math' ? 'AI-assisted' : 'Local';
+    stage('optimization', `${source} proposal with ${changes.length} zone adjustment(s).`, nextMission, afterZones, {
+      ...proposal,
+      hardConstraintChecks: validation.checks,
+      resourceImpactSummary: resourcesChanged
+        ? `Proposed inventories support ${afterReport.resources.modeledSupportedDays} of ${nextMission.durationDays} days.`
+        : undefined,
+    });
+  });
+
+  const reviewSafety = () => run(async () => {
+    const local = generateDeterministicSafetyFindings(mission, zones, report, activeDeck);
+    const source = local.filter((finding) => finding.provenance !== 'verified_rule' || finding.id.startsWith('life-support-'));
+    const actions = local.flatMap((finding) => finding.validatedAction ? [finding.validatedAction.action] : []);
+    let summary = 'Local safety and privacy review complete. See Checks for the rule findings.';
+    if (isLiveReady) {
+      try {
+        const response = await runAiSafetyAnalysis({ mission, zones, activeDeck });
+        source.push(...response.findings.filter((finding) => finding.provenance === 'ai_recommendation'));
+        actions.push(...response.validatedActions.map((item) => item.action));
+        if (response.aiAvailable) summary = 'AI advice and locally verified findings. See Checks for the rule findings.';
+      } catch {
+        summary = 'Live AI was unavailable. The local review completed. See Checks for the rule findings.';
+      }
+    }
+    if (!isCurrent()) {
+      setNotice('The layout changed during the review. Run it again on the current layout.');
+      return;
+    }
+    setFindings({ mission, zones, notes: source });
+    setNotice(summary);
+    const batch = validateActionBatch(mission, zones, actions, activeDeck);
+    if (batch.validatedActions.length) {
+      stage('safety corrections', `${batch.validatedActions.length} verified correction(s) are ready to review.`,
+        batch.finalMission, batch.finalZones, {
+          acceptedActions: batch.validatedActions.map((item) => ({ actionSummary: item.actionSummary, reason: item.action.reason })),
+          rejectedActions: batch.rejectedActions.map((item) => ({ actionSummary: item.actionSummary, reason: item.action.reason, rejectionReason: item.rejectionReason })),
+        });
+    }
+  });
+
+  const ask = () => run(async () => {
+    const q = question.trim();
+    if (!q) return;
+    const response = await askHabitatCopilot({
+      question: q, mission, zones, activeDeck,
+      history: chat.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 1500) })),
+    });
+    const now = Date.now();
+    setChat((history) => [...history,
+      { id: `question-${now}`, role: 'user', content: q, timestamp: now },
+      { id: `answer-${now}`, role: 'assistant', content: response.answer, timestamp: now,
+        findings: response.findings.filter((finding) => finding.provenance !== 'verified_rule'),
+        actions: [...response.validatedActions, ...response.rejectedActions], references: response.references, usage: response.usage },
+    ]);
+    setQuestion('');
+  });
+
+  const generate = (confirmParameters: boolean) => run(async () => {
+    let candidate: { mission: MissionConfig; zones: ZoneNode[] } | undefined;
+    let source = 'Local';
+    if (isLiveReady && prompt.trim()) {
+      try {
+        const response = await generateHabitatFromNaturalLanguage({
+          prompt: prompt.trim(),
+          ...(confirmParameters ? { clarifications: clarify } : {}),
+        });
+        if (response.status === 'needs_clarification') {
+          setClarify({
+            crewSize: response.parsedSpec?.crewSize ?? mission.crewSize,
+            durationDays: response.parsedSpec?.durationDays ?? mission.durationDays,
+            gravity: response.parsedSpec?.gravity ?? mission.gravity,
+            decks: Math.min(3, response.parsedSpec?.decks ?? mission.hull.decks),
+          });
+          setQuestions(response.questions ?? ['Confirm the mission parameters.']);
+          return;
+        }
+        candidate = response.candidate;
+        if (candidate) source = 'AI-assisted';
+      } catch {
+        setNotice('Live generation was unavailable. Confirm mission parameters for local generation.');
+      }
+    }
+    if (!candidate && !confirmParameters) {
+      setClarify({ crewSize: mission.crewSize, durationDays: mission.durationDays, gravity: mission.gravity, decks: Math.min(3, mission.hull.decks) });
+      setQuestions(['Confirm the parameters for a local design.']);
+      return;
+    }
+    candidate ??= buildHabitatFromNaturalSpec({
+      ...clarify,
+      name: 'Generated Habitat',
+      hullType: clarify.gravity === '0g' ? 'rigid_cylinder' : mission.hull.type,
+      priorities: [],
+      extraZones: [],
+    });
+    const assessed = evaluateHabitat(candidate.mission, candidate.zones);
+    if (!assessed.geometryValid ||
+        candidate.zones.some((zone) => !Object.prototype.hasOwnProperty.call(ZONE_CATALOG, zone.type)) ||
+        assessed.violations.some((check) => check.id === 'geom-overlap' || check.id === 'geom-oob')) {
+      setNotice('The generated layout failed geometry validation. Try more decks or fewer crew.');
+      return;
+    }
+    const nextMission = sizeCopilotResources(candidate.mission, assessed);
+    stage('generated habitat', `${source} proposal replaces the current layout with ${candidate.zones.length} zones.`,
+      nextMission, candidate.zones, {
+        resourceImpactSummary: 'The proposed mission includes example life-support inventories.',
+      });
+    setQuestions([]);
+  });
+
+  const renderNotes = (notes: AiFinding[]) => notes.map((finding) => (
+    <details key={finding.id} className="rounded-md border border-slate-200 bg-white p-2">
+      <summary className="cursor-pointer font-medium">{finding.title}</summary>
+      <p className="mt-1 text-slate-700">
+        {finding.provenance === 'ai_recommendation' ? 'AI advice' : finding.provenance === 'engineering_assumption' ? 'Engineering assumption' : 'Modeled finding'} · {finding.severity}
+      </p>
+      <p>{finding.description}</p>
+      <p className="mt-1">{finding.recommendedSolution}</p>
+      {finding.reference && <p className="text-slate-600">{finding.reference}</p>}
+      {finding.affectedZoneIds.length > 0 && (
+        <button type="button" onClick={() => store.highlightZones(finding.affectedZoneIds, true)} className="mt-1 text-sky-800 underline">Highlight zones</button>
+      )}
+      {finding.validatedAction?.valid && (
+        <button type="button" disabled={busy || !!pending}
+          onClick={() => previewAction(finding.validatedAction!)} className={`${quietButton} mt-1 block`}>Preview suggested edit</button>
+      )}
+    </details>
+  ));
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs">
-      {/* Live Adaption Availability & Credit Banner */}
-      <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/70 space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                aiStatus?.adaptionReachable
-                  ? 'bg-emerald-500'
-                  : isLiveAiReady
-                    ? 'bg-sky-500'
-                    : 'bg-amber-500'
-              }`}
-            />
-            <span className="text-[11px] font-semibold text-[var(--text-primary)] truncate">
-              {aiStatus?.adaptionReachable
-                ? `Adaption Ready (${aiStatus.activeModel})`
-                : isLiveAiReady
-                  ? `Configured (${aiStatus?.activeModel})`
-                  : aiStatus?.backendReachable
-                    ? 'Adaption Key Required'
-                    : 'Offline / Deterministic Mode'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void refreshAiStatus()}
-            title="Refresh Adaption API Status"
-            aria-label="Refresh AI Status"
-            className="p-1 rounded hover:bg-white text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-3 h-3" />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between text-[10px] font-mono-telemetry text-[var(--text-muted)]">
-          <span>
-            {mission.crewSize} crew • {mission.durationDays}d • {mission.gravity} • {mission.hull.decks}D ({report.score}/100)
-          </span>
-          {aiStatus?.backendReachable && aiStatus.credits && (
-            <span>
-              {aiStatus.credits.sessionEstimatedCredits.toFixed(4)} /{' '}
-              {aiStatus.credits.dailyBudgetCredits} cr
-            </span>
-          )}
-        </div>
-
-        {aiStatus && !aiStatus.adaptionConfigured && (
-          <div className="rounded-md bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] text-amber-900 leading-snug">
-            {aiStatus.errorMessage ||
-              'Configure your server Adaption key in .env to run live Adaption AI inference. Deterministic validation & Auto-Optimize remain active.'}
-          </div>
-        )}
-      </div>
-
-      {/* Sub-navigation: Copilot | Safety | AI Opt | Generate */}
-      <div className="grid grid-cols-4 border-b border-[var(--border-subtle)] bg-white/75 p-1 gap-1">
-        {(
-          [
-            { id: 'chat', label: 'Copilot' },
-            { id: 'safety', label: 'Safety' },
-            { id: 'optimize', label: 'AI Opt' },
-            { id: 'generate', label: 'Generate' },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setSubTab(t.id)}
-            className={`py-1 px-1.5 rounded-md text-[10.5px] font-medium transition-colors cursor-pointer ${
-              subTab === t.id
-                ? 'bg-sky-600 text-white shadow-xs font-semibold'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {t.label}
+    <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3 text-xs">
+      <p className="text-slate-700">
+        {isLiveReady ? 'AI assistance configured · independent local validation' : 'Local tools available · live AI unavailable'}
+      </p>
+      <div role="group" aria-label="Improvement tools" className="grid grid-cols-2 gap-1">
+        {tools.map((tool) => (
+          <button type="button" key={tool.key} aria-pressed={mode === tool.key}
+            onClick={() => { setMode(tool.key); setNotice(''); }}
+            className={`${quietButton} ${mode === tool.key ? 'border-sky-400 bg-sky-50' : ''}`}>
+            {tool.label}
           </button>
         ))}
       </div>
-
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
-        {lastRuleFix && (
-          <div className="rounded-lg bg-amber-50 border border-amber-200 p-2 text-[11px] flex items-center justify-between gap-2">
-            <span className="text-amber-950 font-medium truncate">{lastRuleFix.actionTaken}</span>
-            <button
-              type="button"
-              onClick={undoRuleFix}
-              className="px-2 py-0.5 rounded bg-white border border-amber-300 text-amber-900 font-semibold shrink-0 cursor-pointer"
-            >
-              Undo
-            </button>
-          </div>
-        )}
-
-        {/* 1. AI HABITAT DESIGN COPILOT */}
-        {subTab === 'chat' && (
-          <div className="flex flex-col gap-2.5">
-            <div className="flex flex-wrap gap-1">
-              {SUGGESTED_QUESTIONS.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => void handleSendQuestion(q)}
-                  disabled={chatLoading}
-                  className="text-left px-2 py-1 rounded-md bg-[var(--surface-elevated)] hover:bg-sky-50 border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-sky-900 transition-colors cursor-pointer"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-
-            {messages.length === 0 && (
-              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-white/70 p-3 text-center space-y-1.5">
-                <Bot className="w-5 h-5 text-sky-700 mx-auto" />
-                <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-                  Adaption AI Habitat Design Copilot
-                </div>
-                <p className="text-[10.5px] text-[var(--text-muted)] leading-snug">
-                  Ask about NHV adequacy, acoustics, privacy, storage efficiency, egress routes, or placement trade-offs. Every suggested edit is validated before execution.
-                </p>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              {messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`rounded-xl p-2.5 text-[11px] space-y-2 ${
-                    msg.role === 'user'
-                      ? 'bg-sky-600 text-white ml-4'
-                      : msg.error
-                        ? 'bg-rose-50 border border-rose-200 text-rose-900'
-                        : 'bg-white border border-[var(--border-subtle)] text-[var(--text-primary)]'
-                  }`}
-                >
-                  {msg.error ? (
-                    <div className="space-y-1">
-                      <div className="font-semibold flex items-center gap-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>Adaption Request Unavailable</span>
-                      </div>
-                      <p className="text-[10.5px] leading-snug">{msg.error}</p>
-                    </div>
-                  ) : (
-                    <>
-                      <p className="leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-
-                      {msg.findings && msg.findings.length > 0 && (
-                        <div className="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]/70">
-                          {msg.findings.map((f) => (
-                            <div
-                              key={f.id}
-                              className="rounded-lg bg-[var(--surface-elevated)]/75 p-2 space-y-1"
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="font-semibold text-[10.5px] text-slate-900">
-                                  {f.title}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.2 rounded-full border text-[9px] font-semibold uppercase ${severityPill(
-                                    f.severity
-                                  )}`}
-                                >
-                                  {f.severity}
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-[var(--text-secondary)]">
-                                {f.recommendedSolution}
-                              </p>
-                              {f.affectedZoneIds.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => highlightZones(f.affectedZoneIds, true)}
-                                  className="text-[10px] text-sky-700 hover:underline font-medium cursor-pointer"
-                                >
-                                  Highlight zone →
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {msg.actions && msg.actions.length > 0 && (
-                        <div className="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]/70">
-                          {msg.actions.map((act, idx) =>
-                            renderValidatedActionCard(act, `${msg.id}-act-${idx}`)
-                          )}
-                        </div>
-                      )}
-
-                      {msg.references && msg.references.length > 0 && (
-                        <div className="text-[9.5px] text-[var(--text-muted)] pt-1 border-t border-[var(--border-subtle)]/60">
-                          Refs: {msg.references.join(' • ')}
-                        </div>
-                      )}
-
-                      {msg.usage && (
-                        <div className="text-[9.5px] font-mono-telemetry text-[var(--text-muted)] flex items-center justify-between">
-                          <span>
-                            {msg.usage.model} • {msg.usage.latencyMs}ms
-                          </span>
-                          <span>~{msg.usage.estimatedCredits.toFixed(5)} cr</span>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              ))}
-
-              {chatLoading && (
-                <div className="rounded-xl bg-white border border-[var(--border-subtle)] p-2.5 flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />
-                  <span>Querying Adaption AI with live habitat telemetry...</span>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 2. AI SAFETY & HABITABILITY ANALYSIS */}
-        {subTab === 'safety' && (
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => void handleRunSafety()}
-              disabled={safetyLoading}
-              className="w-full py-1.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-            >
-              {safetyLoading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <ShieldAlert className="w-3.5 h-3.5" />
-              )}
-              <span>{safetyLoading ? 'Analyzing Layout...' : isLiveAiReady ? 'Run Deep Safety & Privacy Audit' : 'Run Local Safety & Privacy Audit'}</span>
-            </button>
-
-            {safetyError && (
-              <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-[10.5px] text-rose-900">
-                {safetyError}
-              </div>
-            )}
-
-            {(safetyData || localSafetyRun) && (
-              <div role="status" className="rounded-lg bg-white border border-[var(--border-subtle)] p-2 text-[11px] space-y-1">
-                <div className="font-semibold text-slate-900 flex items-center justify-between">
-                  <span>{safetyData?.aiAvailable ? 'AI-assisted analysis' : 'Local rule audit'}</span>
-                  {safetyData?.usage && (
-                    <span className="text-[9.5px] font-mono-telemetry text-[var(--text-muted)]">
-                      {safetyData.usage.latencyMs}ms
-                    </span>
-                  )}
-                </div>
-                <p className="text-[10.5px] text-[var(--text-secondary)] leading-snug">
-                  {safetyData?.summary ?? 'Local safety and privacy rules evaluated for the current layout. No AI inference was used.'}
-                </p>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              {deterministicSafetyList.map((f) => {
-                const badge = provenanceBadge(f.provenance);
-                return (
-                  <div
-                    key={f.id}
-                    className="rounded-xl bg-white border border-[var(--border-subtle)] p-2.5 space-y-1.5 shadow-2xs"
-                  >
-                    <div className="flex items-start justify-between gap-1.5">
-                      <span className="font-semibold text-[11px] text-[var(--text-primary)] leading-snug">
-                        {f.title}
-                      </span>
-                      <span
-                        className={`shrink-0 px-1.5 py-0.2 rounded-full border text-[9px] font-bold uppercase ${severityPill(
-                          f.severity
-                        )}`}
-                      >
-                        {f.severity}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span
-                        className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                      {f.reference && (
-                        <span className="text-[9.5px] font-mono-telemetry text-[var(--text-muted)]">
-                          {f.reference}
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-[10.5px] text-[var(--text-secondary)] leading-snug">
-                      {f.description}
-                    </p>
-                    <div className="text-[10.5px] text-slate-800 bg-[var(--surface-elevated)]/70 rounded-md p-1.5">
-                      <strong>Fix:</strong> {f.recommendedSolution}
-                      <div className="text-[10px] text-emerald-700 mt-0.5">
-                        Expected: {f.expectedImprovement}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                      {f.affectedZoneIds.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => highlightZones(f.affectedZoneIds, true)}
-                          className="text-[10.5px] text-sky-700 hover:underline font-medium cursor-pointer"
-                        >
-                          Highlight affected zone →
-                        </button>
-                      )}
-                      {f.validatedAction && f.validatedAction.valid && (
-                        <button
-                          type="button"
-                          onClick={() => applyValidatedAiAction(f.validatedAction!)}
-                          className="ml-auto px-2 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Wrench className="w-3 h-3" />
-                          <span>Apply Verified Fix</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {deterministicSafetyList.length === 0 && (
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center text-emerald-900 space-y-1">
-                  <CheckCircle2 className="w-5 h-5 mx-auto text-emerald-600" />
-                  <div className="font-semibold text-xs">Zero Open Safety Hazards Detected</div>
-                  <p className="text-[10.5px]">
-                    All evaluated NASA-STD-3001 acoustic, bio-separation, egress, and airflow rules pass.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 3. INTELLIGENT AI-ASSISTED OPTIMIZATION */}
-        {subTab === 'optimize' && (
-          <div className="space-y-2.5">
-            <div className="space-y-1.5">
-              <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)]">
-                Optimization Priorities (Optional)
-              </label>
-              <input
-                type="text"
-                value={optGoal}
-                onChange={(e) => setOptGoal(e.target.value)}
-                placeholder="e.g., Maximize sleep privacy & H2O storm shielding"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[var(--border-subtle)] text-[11px] outline-none focus:border-sky-600"
-              />
-              <button
-                type="button"
-                onClick={() => void handleRunAiOptimize()}
-                disabled={optLoading || zones.length === 0}
-                className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-              >
-                {optLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                <span>{optLoading ? 'Synthesizing Candidate...' : 'AI Optimize (With Validation)'}</span>
-              </button>
-            </div>
-
-            {optError && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-[10.5px] text-amber-950 space-y-2">
-                <div className="font-semibold">Adaption AI Optimize Unavailable</div>
-                <p>{optError}</p>
-                <button
-                  type="button"
-                  onClick={runAutoOptimize}
-                  className="w-full py-1.5 px-2.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-semibold cursor-pointer"
-                >
-                  Run Local Deterministic Auto-Optimize Instead
-                </button>
-              </div>
-            )}
-
-            {aiProposal && (
-              <div className="rounded-xl bg-white border border-sky-300 shadow-xs p-2.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-xs text-slate-900">
-                    Proposed Layout Candidate
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-mono-telemetry text-[10.5px] font-bold">
-                    {aiProposal.beforeReport.score} → {aiProposal.afterReport.score}
-                  </span>
-                </div>
-
-                <p className="text-[10.5px] text-[var(--text-secondary)] leading-snug">
-                  {aiProposal.strategySummary}
-                </p>
-
-                <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono-telemetry">
-                  <div className="rounded-md bg-[var(--surface-elevated)] p-1.5">
-                    <div className="text-[var(--text-muted)]">Resolved Issues</div>
-                    <div className="font-bold text-emerald-700">
-                      {aiProposal.resolvedViolations.length} resolved
-                    </div>
-                  </div>
-                  <div className="rounded-md bg-[var(--surface-elevated)] p-1.5">
-                    <div className="text-[var(--text-muted)]">Remaining Open</div>
-                    <div className="font-bold text-slate-800">
-                      {aiProposal.remainingViolations.length} open
-                    </div>
-                  </div>
-                </div>
-
-                {/* AI-Seeded vs Deterministic Math Comparison */}
-                {aiProposal.deterministicBaseline && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/60 p-2 text-[10px] space-y-1">
-                    <div className="flex items-center justify-between font-semibold text-slate-900">
-                      <span>AI-Seeded vs Math-Only Search</span>
-                      <span className="font-mono-telemetry text-sky-800">
-                        Winner: {aiProposal.optimizationWinner?.replace('_', ' ') ?? 'tied'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5 font-mono-telemetry text-[9.5px]">
-                      <div>
-                        Proposed: {aiProposal.afterReport.score}/100 ({aiProposal.afterReport.criticalCount} Crit)
-                      </div>
-                      <div>
-                        Math Baseline: {aiProposal.deterministicBaseline.score}/100 ({aiProposal.deterministicBaseline.criticalCount} Crit)
-                      </div>
-                    </div>
-                    {aiProposal.resourceImpactSummary && (
-                      <div className="text-[var(--text-secondary)]">
-                        {aiProposal.resourceImpactSummary}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Hard-Constraint Verification Gate */}
-                {aiProposal.hardConstraintChecks && aiProposal.hardConstraintChecks.length > 0 && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-slate-50/80 p-2 space-y-1 text-[10px]">
-                    <div className="font-semibold text-slate-900">
-                      Deterministic Hard-Constraint Checks
-                    </div>
-                    {aiProposal.hardConstraintChecks.map((hc, idx) => (
-                      <div key={idx} className="flex items-start gap-1.5">
-                        <span
-                          className={`font-mono-telemetry font-bold shrink-0 ${
-                            hc.passed ? 'text-emerald-700' : 'text-rose-700'
-                          }`}
-                        >
-                          {hc.passed ? 'PASS' : 'FAIL'}
-                        </span>
-                        <div className="min-w-0">
-                          <span className="font-medium text-slate-900">{hc.name}: </span>
-                          <span className="text-[var(--text-secondary)]">{hc.detail}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Accepted vs Rejected Actions Transparency */}
-                {((aiProposal.acceptedActions?.length ?? 0) > 0 ||
-                  (aiProposal.rejectedActions?.length ?? 0) > 0) && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-white p-2 space-y-1 text-[10px] max-h-32 overflow-y-auto">
-                    <div className="font-semibold text-slate-900">
-                      Action Validation ({aiProposal.aiGuidedActionsApplied} accepted •{' '}
-                      {aiProposal.aiGuidedActionsRejected} rejected)
-                    </div>
-                    {aiProposal.acceptedActions?.map((a, idx) => (
-                      <div key={`acc-${idx}`} className="text-emerald-800">
-                        ✓ {a.actionSummary} — {a.reason}
-                      </div>
-                    ))}
-                    {aiProposal.rejectedActions?.map((r, idx) => (
-                      <div key={`rej-${idx}`} className="text-rose-800">
-                        ✕ {r.actionSummary} — Rejected: {r.rejectionReason ?? r.reason}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Source-Backed Facts vs AI Guidance */}
-                {((aiProposal.sourceBackedNotes?.length ?? 0) > 0 ||
-                  (aiProposal.aiAdviceNotes?.length ?? 0) > 0) && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/40 p-2 space-y-1 text-[9.5px] text-[var(--text-secondary)]">
-                    {aiProposal.sourceBackedNotes?.map((note, idx) => (
-                      <div key={`sb-${idx}`}>
-                        <strong className="text-sky-900">[Verified Model]</strong> {note}
-                      </div>
-                    ))}
-                    {aiProposal.aiAdviceNotes?.map((note, idx) => (
-                      <div key={`ai-${idx}`}>
-                        <strong className="text-slate-800">[AI Advice]</strong> {note}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {aiProposal.changes.length > 0 && (
-                  <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                      Changes ({aiProposal.changes.length})
-                    </div>
-                    {aiProposal.changes.map((chg) => (
-                      <div
-                        key={chg.zoneId}
-                        className="rounded-md bg-[var(--surface-elevated)]/70 p-1.5 text-[10px] space-y-0.5"
-                      >
-                        <div className="font-semibold text-slate-900">
-                          {chg.label} ({chg.changeType})
-                        </div>
-                        <div className="font-mono-telemetry text-[9.5px] text-sky-800">
-                          {chg.before
-                            ? `D${chg.before.deck + 1} (${chg.before.x},${chg.before.y}) → D${chg.after.deck + 1} (${chg.after.x},${chg.after.y})`
-                            : `D${chg.after.deck + 1} (${chg.after.x},${chg.after.y})`}
-                        </div>
-                        <div className="text-[var(--text-secondary)]">{chg.reason}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {optPreviewActive && (
-                  <div className="rounded-md bg-sky-50 border border-sky-200 px-2 py-1 text-[10px] text-sky-900">
-                    Highlighted modified zones on the 2D canvas. Original layout remains untouched until accepted.
-                  </div>
-                )}
-
-                <div className="flex items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      highlightZones(
-                        aiProposal.changes.map((c) => c.zoneId),
-                        true
-                      );
-                      setOptPreviewActive(true);
-                    }}
-                    className="px-2 py-1.5 rounded-md bg-[var(--surface-elevated)] hover:bg-slate-200 border border-[var(--border-subtle)] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Eye className="w-3 h-3" />
-                    <span>Preview</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      acceptAiProposal();
-                      setOptPreviewActive(false);
-                    }}
-                    className="flex-1 py-1.5 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Accept &amp; Save Compare</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      rejectAiProposal();
-                      setOptPreviewActive(false);
-                    }}
-                    title="Reject proposal"
-                    aria-label="Reject AI Proposal"
-                    className="p-1.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between pt-1 border-t border-[var(--border-subtle)] text-[10px]">
-                  <button
-                    type="button"
-                    onClick={undo}
-                    className="inline-flex items-center gap-1 text-sky-700 hover:underline cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Undo Last Change</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('compare')}
-                    className="text-sky-700 hover:underline font-medium cursor-pointer"
-                  >
-                    Open Compare →
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Historical Recorded Synthetic Benchmark Disclosure (57/92 Actions) */}
-            <details className="rounded-xl bg-[var(--surface-elevated)]/60 border border-[var(--border-subtle)] p-2.5 text-[10px] text-[var(--text-secondary)]">
-              <summary className="cursor-pointer font-semibold text-slate-900 select-none">
-                Recorded Synthetic Benchmark: {RECORDED_SYNTHETIC_BENCHMARK.validActions}/
-                {RECORDED_SYNTHETIC_BENCHMARK.totalActions} actions passed validator (
-                {RECORDED_SYNTHETIC_BENCHMARK.validPct.toFixed(0)}%)
-              </summary>
-              <div className="mt-1.5 space-y-1 leading-snug">
-                <div className="font-mono-telemetry text-[9.5px] text-slate-700">
-                  Model: {RECORDED_SYNTHETIC_BENCHMARK.model} • Eval:{' '}
-                  {RECORDED_SYNTHETIC_BENCHMARK.evalFile} ({RECORDED_SYNTHETIC_BENCHMARK.rowsEvaluated}{' '}
-                  synthetic rows) • {RECORDED_SYNTHETIC_BENCHMARK.evaluatedAtUtc}
-                </div>
-                <p>{RECORDED_SYNTHETIC_BENCHMARK.caveat}</p>
-              </div>
-            </details>
-          </div>
-        )}
-
-        {/* 4. NATURAL LANGUAGE HABITAT GENERATOR */}
-        {subTab === 'generate' && (
-          <div className="space-y-2.5">
-            <div className="space-y-1.5">
-              <label className="block text-[10.5px] font-semibold text-[var(--text-secondary)]">
-                Describe Mission &amp; Habitat Requirements
-              </label>
-              <textarea
-                rows={4}
-                value={nlPrompt}
-                onChange={(e) => setNlPrompt(e.target.value)}
-                placeholder="Design a Mars habitat for 6 astronauts for a 180-day mission with 3 decks, prioritizing privacy, efficient storage, and emergency accessibility."
-                className="w-full p-2 rounded-lg bg-white border border-[var(--border-subtle)] text-[11px] leading-snug outline-none focus:border-sky-600 resize-none"
-              />
-              <div className="space-y-1">
-                {EXAMPLE_NL_PROMPTS.map((ex, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => setNlPrompt(ex)}
-                    className="w-full text-left px-2 py-1 rounded-md bg-[var(--surface-elevated)] hover:bg-sky-50 border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] leading-snug cursor-pointer"
-                  >
-                    Example {i + 1}: {ex}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleNlGenerate(false)}
-                disabled={nlLoading || nlPrompt.trim().length < 5}
-                className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors"
-              >
-                {nlLoading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Wand2 className="w-3.5 h-3.5" />
-                )}
-                <span>{nlLoading ? 'Generating Habitat...' : 'Generate Validated Habitat'}</span>
-              </button>
-            </div>
-
-            {nlError && (
-              <div className="rounded-lg bg-rose-50 border border-rose-200 p-2 text-[10.5px] text-rose-900">
-                {nlError}
-              </div>
-            )}
-
-            {nlResult?.status === 'needs_clarification' && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 space-y-2 text-[10.5px]">
-                <div className="font-semibold text-amber-950">
-                  Essential Mission Details Needed
-                </div>
-                <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
-                  {(nlResult.questions ?? []).map((q, i) => (
-                    <li key={i}>{q}</li>
-                  ))}
-                </ul>
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <label className="space-y-0.5">
-                    <span className="text-[9.5px] font-semibold">Crew Size</span>
-                    <input
-                      type="number"
-                      min={2}
-                      max={12}
-                      value={clarifyCrew}
-                      onChange={(e) => setClarifyCrew(e.target.value)}
-                      className="w-full px-2 py-1 rounded bg-white border border-amber-300"
-                    />
-                  </label>
-                  <label className="space-y-0.5">
-                    <span className="text-[9.5px] font-semibold">Duration (days)</span>
-                    <input
-                      type="number"
-                      min={30}
-                      max={1000}
-                      value={clarifyDays}
-                      onChange={(e) => setClarifyDays(e.target.value)}
-                      className="w-full px-2 py-1 rounded bg-white border border-amber-300"
-                    />
-                  </label>
-                  <label className="space-y-0.5">
-                    <span className="text-[9.5px] font-semibold">Destination Gravity</span>
-                    <select
-                      value={clarifyGravity}
-                      onChange={(e) => setClarifyGravity(e.target.value as '0g' | '1/6g' | '3/8g')}
-                      className="w-full px-2 py-1 rounded bg-white border border-amber-300"
-                    >
-                      <option value="0g">0g (Orbital / Transit)</option>
-                      <option value="1/6g">1/6g (Lunar Surface)</option>
-                      <option value="3/8g">3/8g (Mars Surface)</option>
-                    </select>
-                  </label>
-                  <label className="space-y-0.5">
-                    <span className="text-[9.5px] font-semibold">Decks</span>
-                    <select
-                      value={clarifyDecks}
-                      onChange={(e) => setClarifyDecks(e.target.value)}
-                      className="w-full px-2 py-1 rounded bg-white border border-amber-300"
-                    >
-                      <option value="1">1 Deck</option>
-                      <option value="2">2 Decks</option>
-                      <option value="3">3 Decks</option>
-                    </select>
-                  </label>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleNlGenerate(true)}
-                  className="w-full py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
-                >
-                  Confirm Parameters &amp; Build Habitat
-                </button>
-              </div>
-            )}
-
-            {nlResult?.status === 'generated' && nlResult.candidate && (
-              <div className="rounded-xl bg-white border border-emerald-300 p-2.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-xs text-slate-900 truncate">
-                    {nlResult.candidate.mission.name}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-mono-telemetry text-[10.5px] font-bold">
-                    {nlResult.candidate.report.score}/100
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono-telemetry text-[var(--text-secondary)]">
-                  {nlResult.candidate.mission.crewSize} crew • {nlResult.candidate.mission.durationDays}d •{' '}
-                  {nlResult.candidate.mission.gravity} • {nlResult.candidate.mission.hull.decks}D •{' '}
-                  {nlResult.candidate.zones.length} bays
-                </div>
-                <p className="text-[10.5px] text-[var(--text-secondary)] leading-snug">
-                  {nlResult.rationale}
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={applyGeneratedCandidate}
-                    className="flex-1 py-1.5 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
-                  >
-                    Load into Studio
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNlResult(null)}
-                    className="px-2.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] cursor-pointer"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="pt-1 border-t border-[var(--border-subtle)] text-[9.5px] text-[var(--text-muted)] leading-snug">
-          {NON_CERTIFICATION_DISCLAIMER}
+      {store.lastRuleFix && (
+        <div role="status" className="rounded-md bg-amber-50 p-2">
+          {store.lastRuleFix.actionTaken}
+          <button type="button" onClick={store.undoRuleFix} className="ml-2 font-semibold text-sky-900 underline">Undo change</button>
         </div>
-      </div>
-
-      {/* Chat Composer when on Copilot tab */}
-      {subTab === 'chat' && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSendQuestion();
-          }}
-          className="p-2 border-t border-[var(--border-subtle)] bg-white/85 flex items-center gap-1.5"
-        >
-          <input
-            aria-label="Ask Adaption AI Habitat Copilot"
-            type="text"
-            value={questionInput}
-            onChange={(e) => setQuestionInput(e.target.value)}
-            placeholder="Ask Copilot about layout, acoustics, egress..."
-            className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-sky-600"
-          />
-          <button
-            type="submit"
-            disabled={chatLoading || questionInput.trim().length < 2}
-            aria-label="Send message to Copilot"
-            className="p-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white cursor-pointer transition-colors shrink-0"
-          >
-            <Send className="w-3.5 h-3.5" />
-          </button>
-        </form>
       )}
+      {notice && <p role="status" className="rounded-md bg-sky-50 p-2 text-slate-800">{notice}</p>}
+      {busy && <p role="status">Working on the current layout…</p>}
+      {pending && (
+        <ProposalPreview key={pending.id} proposal={pending} stale={stale}
+          onReject={() => { setPending(null); setNotice('Proposal rejected.'); }}
+          onAccept={() => {
+            if (store.acceptAiProposal(pending)) {
+              setNotice('Proposal applied. The previous layout is available in Compare.');
+              setPending(null);
+            } else setNotice('The layout changed after preview. Generate a fresh proposal.');
+          }} />
+      )}
+
+      {mode === 'optimize' && (
+        <div className="space-y-2">
+          <label className="flex items-start gap-2">
+            <input type="checkbox" checked={includeResources} onChange={(event) => setIncludeResources(event.currentTarget.checked)} />
+            Include a life-support inventory proposal
+          </label>
+          <button type="button" disabled={busy || !!pending || !zones.length} className={primaryButton} onClick={() => void optimize(false)}>Preview local optimization</button>
+          {isLiveReady && (
+            <div className="space-y-2 border-t border-slate-200 pt-2">
+              <label className="block">
+                AI optimization goal (optional)
+                <input className={field} value={goal} onChange={(event) => setGoal(event.currentTarget.value)} />
+              </label>
+              <button type="button" className={quietButton} disabled={busy || !!pending || !zones.length}
+                onClick={() => void optimize(true)}>Preview AI-assisted optimization</button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'safety' && (
+        <div className="space-y-2">
+          <button type="button" disabled={busy || !!pending} className={primaryButton} onClick={() => void reviewSafety()}>Review safety &amp; privacy</button>
+          <button type="button" onClick={() => store.setRightPanelTab('audit')} className={quietButton}>See check results</button>
+          {findings?.mission === mission && findings.zones === zones && renderNotes(findings.notes)}
+        </div>
+      )}
+
+      {mode === 'chat' && (
+        <div className="space-y-2">
+          {!isLiveReady && <p>Live AI is unavailable. Optimize and Safety review can run locally.</p>}
+          {chat.map((message) => (
+            <article key={message.id} className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2">
+              <h3 className="font-semibold">{message.role === 'user' ? 'Your question' : 'AI explanation'}</h3>
+              <p className="whitespace-pre-wrap break-words">{message.content}</p>
+              {message.findings && renderNotes(message.findings)}
+              {message.actions?.map((action, index) => (
+                <div key={index} className="space-y-1">
+                  <p>{action.actionSummary}</p>
+                  {action.valid ? (
+                    <button type="button" className={quietButton} disabled={busy || !!pending}
+                      onClick={() => previewAction(action)}>Preview suggested edit</button>
+                  ) : <p className="text-rose-800">{action.rejectionReason}</p>}
+                </div>
+              ))}
+              {(message.references?.length || message.usage) && (
+                <details>
+                  <summary className="cursor-pointer font-semibold">Technical details</summary>
+                  {message.references?.map((reference) => <p key={reference}>{reference}</p>)}
+                  {message.usage && <p>{message.usage.model} · {message.usage.latencyMs} ms</p>}
+                </details>
+              )}
+            </article>
+          ))}
+          <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void ask(); }}>
+            <label className="block">Ask about the current layout
+              <textarea rows={3} className={field} value={question} onChange={(event) => setQuestion(event.currentTarget.value)} />
+            </label>
+            <button type="submit" className={primaryButton} disabled={!isLiveReady || busy || !question.trim()}>Ask AI</button>
+          </form>
+        </div>
+      )}
+
+      {mode === 'generate' && (
+        <div className="space-y-2">
+          {isLiveReady && (
+            <label className="block">Describe the mission
+              <textarea rows={3} className={field} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)}
+                placeholder="Four crew, 180 days, two decks in lunar gravity" />
+            </label>
+          )}
+          {!questions.length && (
+            <button type="button" disabled={busy || !!pending} className={primaryButton}
+              onClick={() => void generate(false)}>{isLiveReady && prompt.trim() ? 'Preview generated design' : 'Set parameters for a local design'}</button>
+          )}
+          {questions.length > 0 && (
+            <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void generate(true); }}>
+              {questions.map((item) => <p key={item}>{item}</p>)}
+              <div className="grid grid-cols-2 gap-2">
+                <label>Crew size<input required type="number" min={2} max={12} value={clarify.crewSize} className={field}
+                  onChange={(event) => setClarify({ ...clarify, crewSize: Number(event.currentTarget.value) })} /></label>
+                <label>Duration (days)<input required type="number" min={30} max={1000} value={clarify.durationDays} className={field}
+                  onChange={(event) => setClarify({ ...clarify, durationDays: Number(event.currentTarget.value) })} /></label>
+                <label>Gravity
+                  <select value={clarify.gravity} className={field}
+                    onChange={(event) => setClarify({ ...clarify, gravity: event.currentTarget.value as GravityRegime })}>
+                    <option value="0g">Orbit / transit</option>
+                    <option value="1/6g">Moon</option>
+                    <option value="3/8g">Mars</option>
+                  </select>
+                </label>
+                <label>Decks
+                  <select value={clarify.decks} className={field}
+                    onChange={(event) => setClarify({ ...clarify, decks: Number(event.currentTarget.value) })}>
+                    <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
+                  </select>
+                </label>
+              </div>
+              <button type="submit" className={primaryButton} disabled={busy || !!pending}>Preview generated design</button>
+            </form>
+          )}
+        </div>
+      )}
+
+      <details className="border-t border-slate-200 pt-2 text-slate-700">
+        <summary className="cursor-pointer font-semibold">Technical details</summary>
+        <div className="space-y-2 pt-2">
+          <button type="button" className={quietButton} onClick={() => void store.refreshAiStatus()}>Refresh AI status</button>
+          {aiStatus?.activeModel && <p>Model {aiStatus.activeModel} · {aiStatus.mode}</p>}
+          {aiStatus?.backendReachable && <p>Session credits {aiStatus.credits.sessionEstimatedCredits.toFixed(4)} / {aiStatus.credits.dailyBudgetCredits}</p>}
+          {aiStatus?.errorMessage && <p>{aiStatus.errorMessage}</p>}
+          <p>Recorded benchmark · {RECORDED_SYNTHETIC_BENCHMARK.validActions}/{RECORDED_SYNTHETIC_BENCHMARK.totalActions} validated actions across {RECORDED_SYNTHETIC_BENCHMARK.rowsEvaluated} synthetic cases.</p>
+          <p>{RECORDED_SYNTHETIC_BENCHMARK.caveat}</p>
+          <p>{NON_CERTIFICATION_DISCLAIMER}</p>
+        </div>
+      </details>
     </div>
   );
-};
+}

@@ -154,7 +154,7 @@ export const ENGINEERING_REFERENCES: EngineeringReference[] = [
   },
   {
     id: 'heuristic-nhv-and-layout-score',
-    title: 'Studio Modeled Design Score & Conceptual Planar Geometry Model',
+    title: 'Studio Modeled Layout Score & Conceptual Planar Geometry Model',
     organization: 'Studio Heuristic',
     kind: 'studio_heuristic',
     parameter: '0–100 composite layout score, 0.25 m A* grid, custom planar extrusion volume',

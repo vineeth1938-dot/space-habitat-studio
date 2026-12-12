@@ -197,7 +197,7 @@ function buildScenarioPool(): ScenarioSeed[] {
       const moved = clampZoneToHull({ ...gal, deck: cq.deck, x: cq.x + cq.width, y: cq.y }, m.hull);
       return zs.map((z) => (z.id === gal.id ? moved : z));
     },
-    // Mutation I: Remove stowage + displace ECLSS far away -> CO2 stagnation
+    // Mutation I: Remove storage + displace ECLSS far away -> CO2 stagnation
     (m: MissionConfig, zs: ZoneNode[]) => {
       const bounds = getHullBounds(m.hull);
       return zs.map((z) =>
@@ -278,7 +278,7 @@ function buildScenarioPool(): ScenarioSeed[] {
         hullType: cfg.hullType,
         decks: cfg.decks,
         priorities: pass === 0 ? ['storage', 'radiation shield'] : ['privacy', 'acoustics'],
-        extraZones: pass === 0 ? ['medical'] : pass === 2 ? ['crew_quarters'] : ['stowage'],
+        extraZones: pass === 0 ? ['medical'] : pass === 2 ? ['crew_quarters'] : ['storage'],
       });
       for (const mIdx of [0, 1, 2, 3, 4, 8, 9, 10]) {
         const mutZones = zoneMutators[mIdx](base.mission, structuredClone(base.zones)).map((z) =>
@@ -485,7 +485,7 @@ function buildRowsForScenario(
     provenance: 'deterministic_engine_synthetic',
     verifiedSources: VERIFIED_SOURCES,
     prompt: JSON.stringify({
-      task: 'Identify deeper human-factors, privacy, circulation bottlenecks, multi-deck connectivity, and stowage accessibility issues NOT already covered by verifiedViolations.',
+      task: 'Identify deeper human-factors, privacy, circulation bottlenecks, multi-deck connectivity, and storage accessibility issues NOT already covered by verifiedViolations.',
       habitatContext: ctx,
     }),
     completion: JSON.stringify({
@@ -530,7 +530,7 @@ function buildRowsForScenario(
       reasons: [
         'Isolate noisy Exercise/ECLSS zones ≥5.5m or across decks from Crew Quarters ([V2 6078/6079] NC-40 sleep curve; studio ≤50 dBA heuristic).',
         'Maintain ≥3.0m Hygiene-to-Galley/Medical separation and open ≥1.0m central A* translation spine.',
-        'Keep Stowage water mass within ≤1.25m of Storm Shelter/Quarters for +g/cm² SPE shielding.',
+        'Keep Storage water mass within ≤1.25m of Storm Shelter/Quarters for +g/cm² SPE shielding.',
       ],
       proposedActions: cleanProposedActions,
     }),
@@ -552,7 +552,7 @@ function buildRowsForScenario(
         : 'rigid cylindrical habitat';
   const focusPhrases = [
     'prioritizing sleep privacy, ≤50 dBA acoustics, and unobstructed emergency egress',
-    'emphasizing TransHab water-wall radiation shielding, stowage access, and 3.0m hygiene isolation',
+    'emphasizing TransHab water-wall radiation shielding, storage access, and 3.0m hygiene isolation',
     'optimizing crew circulation, medical support readiness, and multi-deck zoning',
     'balancing net habitable volume per crew, CO2 ventilation flow, and circadian lighting separation',
   ];
@@ -584,7 +584,7 @@ function buildRowsForScenario(
         decks: mission.hull.decks,
         diameterM: mission.hull.diameter,
         lengthM: mission.hull.length,
-        priorities: ['privacy', 'acoustics', 'stowage', 'egress'],
+        priorities: ['privacy', 'acoustics', 'storage', 'egress'],
         extraZones: ([] as Exclude<ZoneType, 'custom'>[]),
       },
     }),

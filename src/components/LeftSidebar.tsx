@@ -1,39 +1,28 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  Coins,
   Download,
   PanelLeftClose,
   PanelLeftOpen,
   PenTool,
   Plus,
+  RotateCcw,
   Shapes,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { HABITAT_PRESETS } from '../data/presets';
-import {
-  getCompatibleHullMaterials,
-  getCompatibleShieldingMaterials,
-  INTERIOR_MATERIALS,
-  LAUNCH_PROVIDERS,
-} from '../data/materialCatalog';
-import { getZoneEffectiveCatalog, ZONE_TYPES_LIST } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import { getHullBounds, getResolvedFootprint } from '../engine/hullMath';
 import { GEOMETRY_LIMITS } from '../engine/polygonGeometry';
-import { getRequiredNhvPerCrew } from '../engine/ruleEngine';
 import { formatDeckLabel, useHabitatStore } from '../store/habitatStore';
 import {
   FootprintPresetId,
   GravityRegime,
   HullGeometry,
-  HullMaterialId,
   HullType,
-  InteriorMaterialId,
-  LaunchProviderId,
   Point2D,
-  ShieldingMaterialId,
   ZoneCatalogEntry,
   ZoneType,
 } from '../types/habitat';
@@ -46,16 +35,23 @@ interface LeftSidebarProps {
 type LeftTab = 'zones' | 'mission' | 'geometry' | 'resources';
 
 const CONCISE_ZONE_NAMES: Record<Exclude<ZoneType, 'custom'>, string> = {
-  crew_quarters: 'Crew Quarters',
-  galley: 'Galley & Wardroom',
+  crew_quarters: 'Sleep',
+  galley: 'Food · Galley',
   hygiene: 'Hygiene (UWMS)',
-  exercise: 'Exercise & ARED',
+  exercise: 'Exercise',
   eclss: 'ECLSS & Water',
-  medical: 'Medical & Lab',
+  medical: 'Medical',
+  work: 'Work',
   airlock: 'Airlock Hatch',
   storm_shelter: 'Storm Shelter',
-  stowage: 'Stowage & Water',
+  storage: 'Storage & Water',
 };
+
+const zoneOrder: Array<Exclude<ZoneType, 'custom'>> = [
+  'crew_quarters', 'exercise', 'hygiene', 'galley', 'work', 'medical', 'storage',
+  'eclss', 'airlock', 'storm_shelter',
+];
+const orderedZoneTypes = zoneOrder.map((type) => ZONE_CATALOG[type]);
 
 const FOOTPRINT_PRESET_OPTIONS: Array<{ id: FootprintPresetId; label: string }> = [
   { id: 'legacy_hull', label: 'Legacy Envelope' },
@@ -72,6 +68,7 @@ const FOOTPRINT_PRESET_OPTIONS: Array<{ id: FootprintPresetId; label: string }> 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false }) => {
   const {
     activePresetId,
+    loadPreset,
     activeDeck,
     mission,
     zones,
@@ -80,6 +77,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     leftSidebarCollapsed,
     customTemplates,
     hullValidationError,
+    pendingHullPreview,
     toggleLeftSidebar,
     updateMission,
     requestHullChange,
@@ -88,15 +86,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     addZone,
     addCustomTemplateZone,
     setCustomModalOpen,
-    setBudgetModalOpen,
-    updateMaterials,
-    clearAllZones,
+      clearAllZones,
     setMobileDrawer,
     exportWorkspaceJson,
     importWorkspaceJson,
   } = useHabitatStore();
 
   const [tab, setTab] = useState<LeftTab>('zones');
+  const [previousTab, setPreviousTab] = useState<Exclude<LeftTab, 'resources'>>('zones');
+  const tabId = useId();
+
+  const openTab = (next: LeftTab) => {
+    if (next === 'resources' && tab !== 'resources') setPreviousTab(tab);
+    setTab(next);
+  };
   const [showCoordTable, setShowCoordTable] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -171,6 +174,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
   const applyHullPatch = (patch: Partial<HullGeometry>) => {
     requestHullChange(patch);
+  };
+
+  const beginOutline = (mode: Parameters<typeof openOutlineEditor>[0]) => {
+    openOutlineEditor(mode);
+    if (isMobileDrawer) setMobileDrawer('none');
   };
 
   const handleVertexCoordEdit = (idx: number, axis: 'x' | 'y', rawVal: string) => {
@@ -254,22 +262,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
         <div
           role="tablist"
           aria-label="Design Workspace Sections"
-          className="grid grid-cols-4 gap-0.5 flex-1 bg-[var(--surface-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]"
+          className="grid grid-cols-[1fr_1fr_1fr_1.35fr] gap-0.5 flex-1 bg-[var(--surface-elevated)] p-0.5 rounded-lg border border-[var(--border-subtle)]"
         >
           {(
             [
               { id: 'zones', label: 'Zones' },
-              { id: 'mission', label: 'Mission' },
-              { id: 'geometry', label: 'Geom' },
-              { id: 'resources', label: 'Res' },
+              { id: 'mission', label: 'Setup' },
+              { id: 'geometry', label: 'Shape' },
+              { id: 'resources', label: 'Resources' },
             ] as const
           ).map((item) => (
             <button
               key={item.id}
+              id={`${tabId}-${item.id}`}
               type="button"
               role="tab"
               aria-selected={tab === item.id}
-              onClick={() => setTab(item.id)}
+              onClick={() => openTab(item.id)}
               title={
                 item.id === 'geometry'
                   ? 'Habitat Geometry & Custom Shapes'
@@ -310,29 +319,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
         )}
       </div>
 
-      {/* Pinned Gross Vol | Dry+Wet | Launch $M Hairline Strip */}
-      <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/50 text-center py-1.5">
-        <div>
-          <div className="text-[9.5px] text-[var(--text-muted)]">Gross Vol</div>
-          <div className="text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)]">
-            {report.grossVolumeM3}m³
-          </div>
-        </div>
-        <div>
-          <div className="text-[9.5px] text-[var(--text-muted)]">Dry+Wet</div>
-          <div className="text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)]">
-            {(report.estimatedMassKg / 1000).toFixed(1)}t
-          </div>
-        </div>
-        <div>
-          <div className="text-[9.5px] text-[var(--text-muted)]">Launch</div>
-          <div className="text-[11px] font-mono-telemetry font-semibold text-emerald-700">
-            ${report.estimatedLaunchCostM}M
-          </div>
-        </div>
+      <div className="flex justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
+        <span>Gross volume</span>
+        <span className="font-semibold font-mono-telemetry">{report.grossVolumeM3} m³</span>
       </div>
 
-      {/* Body */}
       <div className="flex-1 overflow-y-auto flex flex-col">
         {tab === 'zones' && (
           <div className="flex-1 flex flex-col justify-between">
@@ -358,7 +349,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
               {/* Clean Single-Line Habitat Zone Rows */}
               <div className="px-1.5 space-y-0.5">
-                {ZONE_TYPES_LIST.map((entry) => {
+                {orderedZoneTypes.map((entry) => {
                   const count = zoneCounts.get(entry.type) ?? 0;
                   return (
                     <div
@@ -485,6 +476,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
         {tab === 'mission' && (
           <div className="divide-y divide-[var(--border-subtle)]">
+            <div className="flex items-end gap-1 p-3">
+              <label className="min-w-0 flex-1 text-xs">
+                Habitat preset
+                <select value={activePresetId} onChange={(event) => loadPreset(event.currentTarget.value)}
+                  className="mt-1 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs">
+                  {HABITAT_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>{preset.name}</option>
+                  ))}
+                </select>
+              </label>
+              <button type="button" aria-label="Reset habitat preset" onClick={() => loadPreset(activePresetId)}
+                className="rounded border border-slate-200 p-1.5 hover:bg-sky-50">
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            </div>
             {activePreset && (
               <div className="px-3 py-2.5 bg-[var(--surface-elevated)]/65 space-y-1">
                 <div className="text-[11px] font-semibold text-sky-800">
@@ -500,78 +506,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
             <div className="p-3 space-y-3">
               <div className="text-xs font-semibold text-[var(--text-primary)]">
                 Mission Profile
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between text-xs mb-1 gap-2">
-                  <label htmlFor="mission-crew-num" className="text-[var(--text-secondary)]">
-                    Crew Size
-                  </label>
-                  <div className="flex items-center gap-1">
-                    <input
-                      id="mission-crew-num"
-                      type="number"
-                      min={2}
-                      max={12}
-                      step={1}
-                      value={mission.crewSize}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) {
-                          updateMission({ crewSize: Math.max(2, Math.min(12, Math.round(v))) });
-                        }
-                      }}
-                      className="w-12 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
-                    />
-                    <span className="text-[10px] text-[var(--text-muted)]">crew</span>
-                  </div>
-                </div>
-                <input
-                  aria-label="Crew Size"
-                  type="range"
-                  min={2}
-                  max={12}
-                  step={1}
-                  value={mission.crewSize}
-                  onChange={(e) => updateMission({ crewSize: Number(e.target.value) })}
-                  className="cad-slider"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between text-xs mb-1 gap-2">
-                  <label htmlFor="mission-duration-num" className="text-[var(--text-secondary)]">
-                    Duration (≥{getRequiredNhvPerCrew(mission.durationDays)} m³/CM)
-                  </label>
-                  <div className="flex items-center gap-1">
-                    <input
-                      id="mission-duration-num"
-                      type="number"
-                      min={1}
-                      max={1000}
-                      step={1}
-                      value={mission.durationDays}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) {
-                          updateMission({ durationDays: Math.max(1, Math.min(1000, Math.round(v))) });
-                        }
-                      }}
-                      className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
-                    />
-                    <span className="text-[10px] text-[var(--text-muted)]">d</span>
-                  </div>
-                </div>
-                <input
-                  aria-label="Mission Duration"
-                  type="range"
-                  min={1}
-                  max={1000}
-                  step={1}
-                  value={mission.durationDays}
-                  onChange={(e) => updateMission({ durationDays: Number(e.target.value) })}
-                  className="cad-slider"
-                />
               </div>
 
               <div>
@@ -595,24 +529,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
               </div>
             </div>
 
-            {/* Quick Cross-Tab Navigation + Workspace JSON */}
             <div className="p-3 space-y-2">
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setTab('geometry')}
-                  className="py-1.5 px-2 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
-                >
-                  Edit Geometry →
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('resources')}
-                  className="py-1.5 px-2 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
-                >
-                  Resources →
-                </button>
-              </div>
               <div className="flex items-center gap-1.5 pt-1">
                 <button
                   type="button"
@@ -647,6 +564,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
         {tab === 'geometry' && (
           <div className="divide-y divide-[var(--border-subtle)] text-xs">
+            {isMobileDrawer && pendingHullPreview && (
+              <button type="button" onClick={() => setMobileDrawer('none')} className="w-full bg-sky-50 p-2 font-semibold text-sky-900">
+                Review boundary change on canvas
+              </button>
+            )}
             {/* Validation Error Banner */}
             {hullValidationError && (
               <div
@@ -973,26 +895,26 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
               <div className="text-xs font-semibold text-[var(--text-primary)]">
                 Custom Outline &amp; Exclusions
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => openOutlineEditor('draw_outer')}
-                  className="py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  onClick={() => beginOutline('draw_outer')}
+                  className="w-full py-1.5 px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <PenTool className="w-3 h-3" />
                   Draw Outline
                 </button>
+              <details className="space-y-2">
+                <summary className="cursor-pointer font-semibold">Advanced geometry controls</summary>
                 <button
                   type="button"
-                  onClick={() => openOutlineEditor('edit_vertices')}
-                  className="py-1.5 px-2 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
+                  onClick={() => beginOutline('edit_vertices')}
+                  className="w-full py-1.5 px-2 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
                 >
                   Edit Vertices
                 </button>
-              </div>
               <button
                 type="button"
-                onClick={() => openOutlineEditor('draw_hole')}
+                onClick={() => beginOutline('draw_hole')}
                 className="w-full py-1.5 px-2 rounded-lg border border-dashed border-amber-400 bg-amber-50/50 hover:bg-amber-50 text-amber-900 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
@@ -1077,111 +999,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   </div>
                 )}
               </div>
-            </div>
-
-            {/* Materials & Parametric Program Cost */}
-            <div className="p-2.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1">
-                  <Coins className="w-3.5 h-3.5 text-emerald-700" />
-                  Materials &amp; Launch
-                </span>
-                <span className="font-mono-telemetry text-[10.5px] font-bold text-emerald-800">
-                  ${report.costBreakdown.totalProgramCostM}M
-                </span>
-              </div>
-
-              <div className="space-y-1.5 text-[10.5px]">
-                <div>
-                  <label htmlFor="mat-hull-select" className="block text-[10px] text-[var(--text-muted)]">
-                    Hull Material
-                  </label>
-                  <select
-                    id="mat-hull-select"
-                    value={mission.materials?.hullMaterial ?? 'al_li_2195'}
-                    onChange={(e) =>
-                      updateMaterials({ hullMaterial: e.target.value as HullMaterialId })
-                    }
-                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
-                  >
-                    {getCompatibleHullMaterials(mission.gravity).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.shortName} ({m.radiationBaseGcm2} g/cm²)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="mat-int-select" className="block text-[10px] text-[var(--text-muted)]">
-                    Interior &amp; Acoustic Panels
-                  </label>
-                  <select
-                    id="mat-int-select"
-                    value={mission.materials?.interiorMaterial ?? 'nomex_honeycomb'}
-                    onChange={(e) =>
-                      updateMaterials({ interiorMaterial: e.target.value as InteriorMaterialId })
-                    }
-                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
-                  >
-                    {Object.values(INTERIOR_MATERIALS).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.shortName} (+{m.acousticBonusDb} dB)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="mat-shield-select" className="block text-[10px] text-[var(--text-muted)]">
-                    Radiation Shielding
-                  </label>
-                  <select
-                    id="mat-shield-select"
-                    value={mission.materials?.shieldingMaterial ?? 'hdpe_polyethylene'}
-                    onChange={(e) =>
-                      updateMaterials({ shieldingMaterial: e.target.value as ShieldingMaterialId })
-                    }
-                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
-                  >
-                    {getCompatibleShieldingMaterials(mission.gravity).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.shortName} (+{m.extraGcm2} g/cm²)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="mat-launch-select" className="block text-[10px] text-[var(--text-muted)]">
-                    Launch Provider
-                  </label>
-                  <select
-                    id="mat-launch-select"
-                    value={mission.materials?.launchProvider ?? 'heritage_expendable'}
-                    onChange={(e) =>
-                      updateMaterials({ launchProvider: e.target.value as LaunchProviderId })
-                    }
-                    className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
-                  >
-                    {Object.values(LAUNCH_PROVIDERS).map((lp) => (
-                      <option key={lp.id} value={lp.id}>
-                        {lp.shortName} ($
-                        {lp.costPerKgByGravity[mission.gravity].toLocaleString()}/kg)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setBudgetModalOpen(true)}
-                className="w-full py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
-              >
-                <Coins className="w-3 h-3" />
-                Open Budget Builder
-              </button>
+              </details>
             </div>
 
             {/* Area, Volume & Documented Geometry Limits */}
@@ -1202,7 +1020,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
           </div>
         )}
 
-        {tab === 'resources' && <MissionResourcesPanel />}
+        {tab === 'resources' && <MissionResourcesPanel onBack={() => {
+          setTab(previousTab);
+          requestAnimationFrame(() => document.getElementById(`${tabId}-${previousTab}`)?.focus());
+        }} />}
       </div>
 
       {/* Floating Frosted Hover Tooltip for Zone Specs */}

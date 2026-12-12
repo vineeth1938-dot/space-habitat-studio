@@ -58,7 +58,7 @@ export function estimateBunkCapacity(zone: ZoneNode): number {
 }
 
 /**
- * Evaluates TransHab Water-Wall & Stowage adjunct radiation shielding bonus ([V2 6095] / [V2 6161]).
+ * Evaluates TransHab Water-Wall & Storage adjunct radiation shielding bonus ([V2 6095] / [V2 6161]).
  */
 function evaluateWaterWallShielding(zones: ZoneNode[]): WaterWallBonus {
   const coreTargets = zones.filter(
@@ -66,7 +66,7 @@ function evaluateWaterWallShielding(zones: ZoneNode[]): WaterWallBonus {
   );
   const massShields = zones.filter(
     (z) =>
-      z.type === 'stowage' ||
+      z.type === 'storage' ||
       z.type === 'eclss' ||
       (z.type === 'custom' && getZoneEffectiveCatalog(z).isWaterMassShield)
   );
@@ -223,7 +223,7 @@ function evaluateVentilationAirflow(
 }
 
 /**
- * Evaluates NASA-STD-3001 Table 8.7-1 Illuminance (>=108 lux translation/stowage) & Circadian Light-Spill.
+ * Evaluates NASA-STD-3001 Table 8.7-1 Illuminance (>=108 lux translation/storage) & Circadian Light-Spill.
  */
 function evaluateIlluminance(zones: ZoneNode[]): IlluminanceReport {
   const sleepZones = zones.filter((z) => z.type === 'crew_quarters');
@@ -233,7 +233,7 @@ function evaluateIlluminance(zones: ZoneNode[]): IlluminanceReport {
       z.type === 'medical' ||
       (z.type === 'custom' && getZoneEffectiveCatalog(z).illuminanceLux >= 320)
   );
-  const stowageZones = zones.filter((z) => z.type === 'stowage');
+  const storageZones = zones.filter((z) => z.type === 'storage');
 
   const lightSpillSet = new Set<string>();
   for (const slp of sleepZones) {
@@ -245,12 +245,12 @@ function evaluateIlluminance(zones: ZoneNode[]): IlluminanceReport {
     }
   }
 
-  // Check if any stowage module is isolated (>6.5m from all bright/occupied lit bays -> <108 lux)
+  // Check if any storage module is isolated (>6.5m from all bright/occupied lit bays -> <108 lux)
   const litBays = zones.filter((z) => getZoneEffectiveCatalog(z).illuminanceLux >= 180);
   const underlitIds: string[] = [];
   let minCorridorLux = zones.length === 0 ? 0 : 145;
 
-  for (const st of stowageZones) {
+  for (const st of storageZones) {
     const sameDeckLit = litBays.filter((b) => b.deck === st.deck);
     if (sameDeckLit.length === 0) {
       underlitIds.push(st.id);
@@ -338,7 +338,7 @@ export function evaluateHabitat(
       measuredValue: `${nhvPerCrewM3} m³/crew`,
       affectedZoneIds: [],
       recommendation:
-        'Increase hull diameter/length, add an extra deck, or trim oversized equipment/stowage modules so crew habitable volume meets NASA-STD-3001 Vol 2 §8.2.',
+        'Increase hull diameter/length, add an extra deck, or trim oversized equipment/storage modules so crew habitable volume meets NASA-STD-3001 Vol 2 §8.2.',
     });
   } else if (nhvPerCrewM3 < requiredNhvPerCrewM3) {
     penalty += 8;
@@ -354,7 +354,7 @@ export function evaluateHabitat(
       measuredValue: `${nhvPerCrewM3} m³/crew`,
       affectedZoneIds: [],
       recommendation:
-        'Slightly expand hull length/diameter, add a deck, or trim oversized stowage racks to reach full NHV compliance.',
+        'Slightly expand hull length/diameter, add a deck, or trim oversized storage racks to reach full NHV compliance.',
     });
   } else {
     violations.push({
@@ -472,7 +472,7 @@ export function evaluateHabitat(
           requiredThreshold: `≤ ${SLEEP_NOISE_LIMIT_DBA} dBA (≥ ${reqDist} sep)`,
           measuredValue: `${receivedDba} dBA at ${dist.toFixed(1)}m`,
           affectedZoneIds: [src.id, tgt.id],
-          recommendation: `Move ${tgt.label} at least ${reqDist} away from ${src.label}, place an acoustic Stowage/Shelter buffer between them, or separate them across decks.`,
+          recommendation: `Move ${tgt.label} at least ${reqDist} away from ${src.label}, place an acoustic Storage/Shelter buffer between them, or separate them across decks.`,
         });
       }
 
@@ -709,7 +709,7 @@ export function evaluateHabitat(
       requiredThreshold: '≥ 1 SPE Storm Shelter (≥ 1.5 m³/crew)',
       measuredValue: '0 Shelters placed',
       affectedZoneIds: [],
-      recommendation: 'Add a Radiation Storm Shelter buffered by Stowage / ECLSS water walls.',
+      recommendation: 'Add a Radiation Storm Shelter buffered by Storage / ECLSS water walls.',
     });
   }
 
@@ -928,7 +928,7 @@ export function evaluateHabitat(
       measuredValue: '< 1.25m (> 40 lux spill)',
       affectedZoneIds: illuminance.lightSpillZoneIds,
       recommendation:
-        'Move Galley / Medical Lab at least 1.5m away from Crew Quarters (or place Stowage / Storm Shelter in between).',
+        'Move Galley / Medical Lab at least 1.5m away from Crew Quarters (or place Storage / Storm Shelter in between).',
     });
   } else if (illuminance.underlitZoneIds.length > 0) {
     penalty += 4;
@@ -937,13 +937,13 @@ export function evaluateHabitat(
       ruleCode: 'NASA-STD-3001-T8.7-1',
       category: 'LIGHTING',
       severity: 'WARNING',
-      title: 'Isolated Stowage Below 108 Lux Illuminance',
-      detail: `Minimum translation/stowage illuminance (${illuminance.minCorridorLux} lux) falls below the 108 lux NASA-STD-3001 Table 8.7-1 threshold.`,
+      title: 'Isolated Storage Below 108 Lux Illuminance',
+      detail: `Minimum translation/storage illuminance (${illuminance.minCorridorLux} lux) falls below the 108 lux NASA-STD-3001 Table 8.7-1 threshold.`,
       metric: `${illuminance.minCorridorLux} / 108 lux`,
-      requiredThreshold: '≥ 108 lux general/stowage lighting',
+      requiredThreshold: '≥ 108 lux general/storage lighting',
       measuredValue: `${illuminance.minCorridorLux} lux`,
       affectedZoneIds: illuminance.underlitZoneIds,
-      recommendation: 'Move isolated Stowage closer (≤ 4.0m) to lit occupied bays.',
+      recommendation: 'Move isolated Storage closer (≤ 4.0m) to lit occupied bays.',
     });
   } else if (zones.length > 0) {
     violations.push({
@@ -952,7 +952,7 @@ export function evaluateHabitat(
       category: 'LIGHTING',
       severity: 'PASS',
       title: 'Circadian Isolation & ≥108 Lux Illuminance Verified',
-      detail: `Corridor/stowage lighting (${illuminance.minCorridorLux} lux) exceeds 108 lux with zero sleep-bay light-spill.`,
+      detail: `Corridor/storage lighting (${illuminance.minCorridorLux} lux) exceeds 108 lux with zero sleep-bay light-spill.`,
       metric: `${illuminance.minCorridorLux} lux`,
       requiredThreshold: '≥ 108 lux & ≥ 1.25m circadian buffer',
       measuredValue: `${illuminance.minCorridorLux} lux`,
@@ -961,7 +961,7 @@ export function evaluateHabitat(
     });
   }
 
-  // 10. TransHab Water-Wall & Stowage Radiation Shielding Bonus ([V2 6095] / [V2 6161])
+  // 10. TransHab Water-Wall & Storage Radiation Shielding Bonus ([V2 6095] / [V2 6161])
   const waterWall = evaluateWaterWallShielding(zones);
   if (waterWall.shieldingBonusGcm2 >= 2.0) {
     // Reward parasitic mass shielding by offsetting up to 4 points of minor warnings
@@ -972,7 +972,7 @@ export function evaluateHabitat(
       category: 'RADIATION',
       severity: 'PASS',
       title: 'TransHab Water-Wall Mass Shielding Bonus Active',
-      detail: `Adjacent Stowage/ECLSS water mass adds +${waterWall.shieldingBonusGcm2} g/cm² areal density (~${waterWall.doseSavedPct}% extra SPE dose reduction).`,
+      detail: `Adjacent Storage/ECLSS water mass adds +${waterWall.shieldingBonusGcm2} g/cm² areal density (~${waterWall.doseSavedPct}% extra SPE dose reduction).`,
       metric: `+${waterWall.shieldingBonusGcm2} g/cm²`,
       requiredThreshold: '≥ +2.0 g/cm² parasitic H₂O mass jacket',
       measuredValue: `+${waterWall.shieldingBonusGcm2} g/cm² (-${waterWall.doseSavedPct}% dose)`,

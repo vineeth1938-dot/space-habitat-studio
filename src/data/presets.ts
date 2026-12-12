@@ -118,8 +118,8 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 'stow-1',
-        type: 'stowage',
-        label: 'Stowage & Water Bags',
+        type: 'storage',
+        label: 'Storage & Water Bags',
         deck: 0,
         x: 10.0,
         y: 2.0,
@@ -201,7 +201,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 'iss-stow',
-        type: 'stowage',
+        type: 'storage',
         label: 'Water & CTB Shield Wall',
         deck: 0,
         x: 3.25,
@@ -318,7 +318,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
     },
     zones: [
-      // Deck 0: Quiet Crew Quarters wrapped in Water-Wall Storm Shelter + Stowage Mass Buffer
+      // Deck 0: Quiet Crew Quarters wrapped in Water-Wall Storm Shelter + Storage Mass Buffer
       {
         id: 'th-cq-1',
         type: 'crew_quarters',
@@ -369,7 +369,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 'th-stow-0',
-        type: 'stowage',
+        type: 'storage',
         label: 'Potable Water & Pantry Buffer',
         deck: 0,
         x: 6.75,
@@ -442,7 +442,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 'th-stow-1',
-        type: 'stowage',
+        type: 'storage',
         label: 'Logistics & Spares Bay',
         deck: 1,
         x: 1.5,
@@ -623,7 +623,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 'lu-stow',
-        type: 'stowage',
+        type: 'storage',
         label: 'Water & ISRU Consumables',
         deck: 1,
         x: 4.5,
@@ -719,7 +719,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 's3-stow-0',
-        type: 'stowage',
+        type: 'storage',
         label: 'EVA Spares & Logistics',
         deck: 0,
         x: 6.25,
@@ -741,7 +741,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
         zHeight: 2.4,
         rotation: 0,
       },
-      // Deck 1 (Mid): Galley & Wardroom, Medical & Science Lab, Pantry Stowage, Mid Contingency Hatch
+      // Deck 1 (Mid): Galley & Wardroom, Medical & Science Lab, Pantry Storage, Mid Contingency Hatch
       {
         id: 's3-galley',
         type: 'galley',
@@ -768,7 +768,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 's3-stow-1',
-        type: 'stowage',
+        type: 'storage',
         label: 'Pantry & Medical Supply Bay',
         deck: 1,
         x: 1.5,
@@ -853,7 +853,7 @@ export const HABITAT_PRESETS: HabitatPreset[] = [
       },
       {
         id: 's3-stow-2',
-        type: 'stowage',
+        type: 'storage',
         label: 'Potable Water Jacket Wall',
         deck: 2,
         x: 6.75,

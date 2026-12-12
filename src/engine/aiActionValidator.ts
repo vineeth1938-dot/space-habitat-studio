@@ -35,6 +35,7 @@ import { GEOMETRY_LIMITS } from './polygonGeometry';
 import { evaluateHabitat } from './ruleEngine';
 import { applyTargetedRuleFix } from './targetedFix';
 import { autoOptimizeLayout } from './autoOptimize';
+import { createOpenLoopBaselineResources } from './resourcesEngine';
 
 export const NON_CERTIFICATION_DISCLAIMER =
   `${NON_CERTIFICATION_NOTICE} Scores and AI recommendations are modeled design heuristics informed by NASA-STD-3001 & HIDH references—not formal spaceflight certification.`;
@@ -46,9 +47,10 @@ const ADDABLE_ZONE_TYPES: [AddableZoneType, ...AddableZoneType[]] = [
   'exercise',
   'eclss',
   'medical',
+  'work',
   'airlock',
   'storm_shelter',
-  'stowage',
+  'storage',
 ];
 
 export const AiProposedActionSchema: z.ZodType<AiProposedAction> = z.discriminatedUnion('type', [
@@ -83,7 +85,7 @@ export const AiProposedActionSchema: z.ZodType<AiProposedAction> = z.discriminat
   }),
   z.object({
     type: z.literal('add_zone'),
-    zoneType: z.enum(ADDABLE_ZONE_TYPES),
+    zoneType: z.preprocess((type) => type === 'stowage' ? 'storage' : type, z.enum(ADDABLE_ZONE_TYPES)),
     deck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1).optional(),
     x: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM).optional(),
     y: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM).optional(),
@@ -317,7 +319,7 @@ function findCollisionFreeSlotOnDeck(
       if (!isRectInsideHull(sx, sy, width, height, hull)) continue;
       const probe: ZoneNode = {
         id: '__slot__',
-        type: 'stowage',
+        type: 'storage',
         label: '',
         deck,
         x: sx,
@@ -765,6 +767,20 @@ export function generateDeterministicSafetyFindings(
     });
   }
 
+  for (const warning of report.resources.warnings) {
+    findings.push({
+      id: `life-support-${warning.id}`,
+      title: warning.title,
+      description: warning.detail,
+      severity: warning.severity === 'CRITICAL' ? 'critical' : warning.severity === 'WARNING' ? 'high' : 'low',
+      provenance: 'verified_rule',
+      affectedZoneIds: zones.filter((zone) => zone.type === 'eclss').map((zone) => zone.id),
+      recommendedSolution: 'Review the flagged resource inventory or equipment capacity in Res.',
+      expectedImprovement: 'Meet the mission endurance and throughput targets.',
+      reference: warning.sourceRef,
+    });
+  }
+
   // 2. Engineering Assumption: Privacy check (Crew Quarters directly abutting noisy/social common bays)
   const sleepZones = zones.filter((z) => z.type === 'crew_quarters');
   const commonZones = zones.filter((z) => z.type === 'galley' || z.type === 'exercise' || z.type === 'hygiene');
@@ -776,11 +792,11 @@ export function generateDeterministicSafetyFindings(
       findings.push({
         id: `privacy-${slp.id}`,
         title: `Crew Privacy Buffer Tight Around ${slp.label}`,
-        description: `${slp.label} sits close to shared social/hygiene bay (${closeCommon[0].label}) on Deck ${slp.deck + 1}. Long-duration missions benefit from Stowage/acoustic privacy buffers.`,
+        description: `${slp.label} sits close to shared social/hygiene bay (${closeCommon[0].label}) on Deck ${slp.deck + 1}. Long-duration missions benefit from Storage/acoustic privacy buffers.`,
         severity: 'low',
         provenance: 'engineering_assumption',
         affectedZoneIds: [slp.id, closeCommon[0].id],
-        recommendedSolution: 'Insert Stowage/Water Bags or Storm Shelter between Crew Quarters and shared common bays to enhance off-duty privacy.',
+        recommendedSolution: 'Insert Storage/Water Bags or Storm Shelter between Crew Quarters and shared common bays to enhance off-duty privacy.',
         expectedImprovement: 'Improves behavioral health & off-duty sleep privacy during 180d+ missions.',
         reference: 'NASA HIDH §6.2 & §8.4 (Behavioral Health & Privacy)',
       });
@@ -968,6 +984,33 @@ export function buildHabitatEngineeringContext(
  * Generates and deterministically optimizes a complete multi-deck habitat from structured
  * Natural Language parameters, returning an evaluated MissionConfig + ZoneNode[].
  */
+export function sizeCopilotResources(mission: MissionConfig, report: EvaluationReport): MissionConfig {
+  const current = mission.resources;
+  if (!current?.configured) {
+    return {
+      ...mission,
+      resources: createOpenLoopBaselineResources(mission.crewSize, mission.durationDays, {
+        reserveDays: 5,
+        includeMinimalHygieneFlush: mission.durationDays >= 30,
+      }),
+    };
+  }
+  if (!report.resources.assessed || report.resources.status === 'incomplete') return mission;
+  const { oxygen, potableWater, dryFood } = report.resources.subsystems;
+  const topUp = (stored: number, balance: typeof oxygen) =>
+    stored + Math.ceil(100 * (balance.shortfallKg +
+      Math.max(0, balance.reserveRequiredKg - balance.endingInventoryKg))) / 100;
+  return {
+    ...mission,
+    resources: {
+      ...current,
+      storedOxygenKg: topUp(current.storedOxygenKg, oxygen),
+      storedPotableWaterKg: topUp(current.storedPotableWaterKg, potableWater),
+      storedDryFoodKg: topUp(current.storedDryFoodKg, dryFood),
+    },
+  };
+}
+
 export function buildHabitatFromNaturalSpec(spec: NaturalLanguageHabitatSpec): {
   mission: MissionConfig;
   zones: ZoneNode[];
@@ -992,6 +1035,10 @@ export function buildHabitatFromNaturalSpec(spec: NaturalLanguageHabitatSpec): {
     crewSize: spec.crewSize,
     durationDays: spec.durationDays,
     gravity: spec.gravity,
+    resources: createOpenLoopBaselineResources(spec.crewSize, spec.durationDays, {
+      reserveDays: 5,
+      includeMinimalHygieneFlush: spec.durationDays >= 30,
+    }),
     hull: {
       type: spec.hullType,
       diameter: snapToGrid(spec.diameterM ?? defaultDiameter),
@@ -1006,11 +1053,11 @@ export function buildHabitatFromNaturalSpec(spec: NaturalLanguageHabitatSpec): {
   for (let i = 0; i < bunkModules; i++) requiredTypes.push('crew_quarters');
   const hygCount = Math.ceil(mission.crewSize / 4);
   for (let i = 0; i < hygCount; i++) requiredTypes.push('hygiene');
-  requiredTypes.push('galley', 'storm_shelter', 'eclss', 'airlock', 'stowage');
+  requiredTypes.push('galley', 'storm_shelter', 'eclss', 'airlock', 'storage');
   if (mission.durationDays >= 60) requiredTypes.push('medical');
   if (mission.durationDays > 30) requiredTypes.push('exercise');
   if (spec.priorities.some((p) => /storage|stow|shield|water/i.test(p))) {
-    requiredTypes.push('stowage');
+    requiredTypes.push('storage');
   }
   for (const ext of spec.extraZones) {
     if (requiredTypes.length < 18) requiredTypes.push(ext);
@@ -1021,10 +1068,10 @@ export function buildHabitatFromNaturalSpec(spec: NaturalLanguageHabitatSpec): {
     if (decks === 1) return 0;
     if (decks === 2) {
       if (t === 'exercise' || t === 'hygiene' || t === 'galley') return 1;
-      if (t === 'crew_quarters' || t === 'storm_shelter' || t === 'stowage' || t === 'eclss') return 0;
+      if (t === 'crew_quarters' || t === 'storm_shelter' || t === 'storage' || t === 'eclss') return 0;
       return idx % 2;
     }
-    // 3 decks: Deck 0 quiet sleep & storm shelter/stowage buffer, Deck 1 mid galley/medical/eclss/airlock, Deck 2 active exercise/hygiene/stowage
+    // 3 decks: Deck 0 quiet sleep & storm shelter/storage buffer, Deck 1 mid galley/medical/eclss/airlock, Deck 2 active exercise/hygiene/storage
     if (t === 'crew_quarters' || t === 'storm_shelter') return 0;
     if (t === 'galley' || t === 'medical' || t === 'eclss' || t === 'airlock') return 1;
     if (t === 'exercise' || t === 'hygiene') return 2;
@@ -1112,8 +1159,10 @@ export function buildHybridOptimizationProposal(
   const beforeReport = evaluateHabitat(mission, zones);
 
   const batch = validateActionBatch(mission, zones, proposedActions, activeDeck);
-  const aiSeededOpt = autoOptimizeLayout(batch.finalMission, batch.finalZones, 42);
   const baselineOpt = autoOptimizeLayout(mission, zones, 42);
+  const aiSeededOpt = batch.validatedActions.length > 0
+    ? autoOptimizeLayout(batch.finalMission, batch.finalZones, 42)
+    : baselineOpt;
 
   const aiHardCheck = verifyAiHardConstraints(
     mission,

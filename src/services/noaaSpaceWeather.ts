@@ -333,7 +333,7 @@ export function evaluateStormShelterStress(
     diagnostics.push({
       severity: 'PASS',
       title: `TransHab Water-Wall Bonus (+${waterWallBonusGcm2} g/cm²)`,
-      detail: `Adjacent Stowage & ECLSS water tanks cut crew radiation dose by an extra ${doseReductionFromWaterWallMsv} mSv.`,
+      detail: `Adjacent Storage & ECLSS water tanks cut crew radiation dose by an extra ${doseReductionFromWaterWallMsv} mSv.`,
     });
   }
 
@@ -349,7 +349,7 @@ export function evaluateStormShelterStress(
     diagnostics.push({
       severity: 'WARNING',
       title: 'Elevated Radiation Dose Margin',
-      detail: `Projected shielded dose is ${shieldedDoseMsv} mSv (${Math.round((shieldedDoseMsv / acuteLimitMsv) * 100)}% of 250 mSv limit). Place Stowage water bags beside the shelter.`,
+      detail: `Projected shielded dose is ${shieldedDoseMsv} mSv (${Math.round((shieldedDoseMsv / acuteLimitMsv) * 100)}% of 250 mSv limit). Place Storage water bags beside the shelter.`,
     });
   } else {
     diagnostics.push({

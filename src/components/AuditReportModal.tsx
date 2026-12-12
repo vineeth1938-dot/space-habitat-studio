@@ -1,3 +1,4 @@
+import { StudioModal } from './StudioModal';
 import React, { useMemo, useState } from 'react';
 import { Check, Download, FileCode2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
 import { NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
@@ -42,13 +43,7 @@ export const AuditReportModal: React.FC = () => {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="NASA-STD-3001 Engineering Verification Report"
-      className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={() => setAuditModalOpen(false)}
-    >
+    <StudioModal label="NASA-STD-3001 Engineering Verification Report" onDismiss={() => setAuditModalOpen(false)}>
       <div
         className="w-full max-w-3xl max-h-[88vh] bg-white border border-[var(--border-subtle)] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -93,7 +88,7 @@ export const AuditReportModal: React.FC = () => {
           {/* Executive Hairline Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 border border-[var(--border-subtle)] rounded-xl bg-[var(--surface-elevated)]/45 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-subtle)]">
             <div className="p-3">
-              <div className="text-[10px] uppercase text-[var(--text-muted)]">Modeled Design Score</div>
+              <div className="text-[10px] uppercase text-[var(--text-muted)]">Modeled layout score</div>
               <div className="text-lg font-bold font-mono-telemetry text-sky-800 mt-0.5">
                 {report.score} / 100
               </div>
@@ -143,16 +138,16 @@ export const AuditReportModal: React.FC = () => {
 
           {/* Materials & Parametric BOM (when configured) */}
           {report.costBreakdown.configured && (
-            <div className="border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-white">
-              <div className="px-3.5 py-2 bg-[var(--surface-elevated)]/70 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+            <details className="border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-white">
+              <summary className="cursor-pointer space-y-1 px-3.5 py-2 bg-[var(--surface-elevated)]/70 border-b border-[var(--border-subtle)]">
                 <span className="font-semibold text-[var(--text-primary)]">
-                  Materials &amp; Parametric BOM
+                  Advanced cost details
                 </span>
                 <span className="text-[10.5px] font-mono-telemetry text-[var(--text-secondary)]">
                   Launched {report.costBreakdown.totalLaunchedMassKg.toLocaleString()} kg / Dry+Wet{' '}
                   {report.costBreakdown.totalDryAndWetMassKg.toLocaleString()} kg
                 </span>
-              </div>
+              </summary>
               {mission.materials && (
                 <div className="px-3.5 py-1.5 bg-slate-50/70 border-b border-[var(--border-subtle)] flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
                   <span>
@@ -185,7 +180,7 @@ export const AuditReportModal: React.FC = () => {
               <div className="px-3.5 py-1.5 bg-slate-50 border-t border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
                 {report.costBreakdown.basisNotice}
               </div>
-            </div>
+            </details>
           )}
 
           {/* Heritage Rule Matrix */}
@@ -282,6 +277,6 @@ export const AuditReportModal: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
+    </StudioModal>
   );
 };

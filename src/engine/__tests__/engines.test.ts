@@ -288,7 +288,7 @@ describe('Phase 2 Space-Agency Heritage Rulebook (NASA-STD-3001)', () => {
       ...bareZones,
       {
         id: 'water-stow',
-        type: 'stowage',
+        type: 'storage',
         label: 'Potable Water Wall',
         deck: 0,
         x: 6.5,
@@ -363,7 +363,7 @@ describe('A* Egress, Auto-Optimize (<250ms), NOAA Parser & Export Report', () =>
       },
       {
         id: 'wall-block',
-        type: 'stowage',
+        type: 'storage',
         label: 'Seal Wall',
         deck: 0,
         x: 6.0,
@@ -587,7 +587,7 @@ describe('A* Egress, Auto-Optimize (<250ms), NOAA Parser & Export Report', () =>
 
     // Switch to Deck 2 (Mid, index 1) and add + duplicate a module -> must land on Deck index 1
     useHabitatStore.getState().setActiveDeck(1);
-    useHabitatStore.getState().addZone('stowage');
+    useHabitatStore.getState().addZone('storage');
     const addedMid = useHabitatStore.getState().zones.find(
       (z) => z.id === useHabitatStore.getState().selectedZoneId
     )!;
@@ -754,7 +754,7 @@ describe('A* Egress, Auto-Optimize (<250ms), NOAA Parser & Export Report', () =>
     useHabitatStore.getState().setActiveDeck(2);
     useHabitatStore.getState().addZone('medical');
     const deck3MedId = useHabitatStore.getState().selectedZoneId!;
-    useHabitatStore.getState().addZone('stowage');
+    useHabitatStore.getState().addZone('storage');
     const deck3StowId = useHabitatStore.getState().selectedZoneId!;
 
     const totalBefore = useHabitatStore.getState().zones.length;

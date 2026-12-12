@@ -120,7 +120,7 @@ async function main() {
   console.log('[5/6] Checking POST /api/ai/generate-habitat (detailed + underspecified)...');
   const nlDetailed = await requestJson<NlGenerateResponse>('POST', '/api/ai/generate-habitat', {
     prompt:
-      'Design a Mars surface habitat for 6 astronauts for a 180-day mission with 3 decks, prioritizing sleep privacy, efficient stowage, and emergency egress.',
+      'Design a Mars surface habitat for 6 astronauts for a 180-day mission with 3 decks, prioritizing sleep privacy, efficient storage, and emergency egress.',
   });
   if (
     nlDetailed.status !== 'generated' ||

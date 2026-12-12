@@ -33,6 +33,7 @@ import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import { evaluateHabitat } from '../engine/ruleEngine';
 import { autoOptimizeLayout } from '../engine/autoOptimize';
 import { applyTargetedRuleFix } from '../engine/targetedFix';
+import { egressEndpointFromReport } from '../engine/egressSummary';
 import {
   computePointToPointAStar,
   SealedHazardRect,
@@ -378,7 +379,7 @@ export interface HabitatState {
   refreshAiStatus: () => Promise<void>;
   applyValidatedAiAction: (validated: ValidatedAiAction) => boolean;
   setAiProposal: (proposal: AiProposalCandidate | null) => void;
-  acceptAiProposal: () => void;
+  acceptAiProposal: (candidate?: AiProposalCandidate) => boolean;
   rejectAiProposal: () => void;
 }
 
@@ -667,7 +668,7 @@ function findOpenPlacement(
       if (!isRectInsideHull(sx, sy, w, h, mission.hull)) continue;
       const probe: ZoneNode = {
         id: '__probe__',
-        type: 'stowage',
+        type: 'storage',
         label: '',
         deck,
         x: sx,
@@ -1385,6 +1386,11 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const state = get();
     const mission = sanitizeMissionConfig(structuredClone(rawMission));
     const zones = structuredClone(rawZones).map((z) => clampZoneToHull(z, mission.hull));
+    const { report, stormStress } = recompute(mission, zones, state.weather);
+    if (report.costBreakdown.withinBudget !== true ||
+        report.resources.status !== 'adequate' ||
+        !report.geometryValid || report.nhvPerCrewM3 < report.requiredNhvPerCrewM3 ||
+        report.violations.some((v) => v.id === 'geom-overlap' || v.id === 'geom-oob')) return;
     const beforeSnap: LayoutSnapshot = {
       schemaVersion: 2,
       id: `snap-${Date.now().toString(36)}-pre-budget`,
@@ -1394,7 +1400,6 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       zones: structuredClone(state.zones),
       report: state.report,
     };
-    const { report, stormStress } = recompute(mission, zones, state.weather);
     const afterSnap: LayoutSnapshot = {
       schemaVersion: 2,
       id: `snap-${Date.now().toString(36)}-budget`,
@@ -1593,7 +1598,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     if (!target || target.locked) return;
     const zones = state.zones.map((z) => {
       if (z.id !== id) return z;
-      const cat = ZONE_CATALOG[z.type] ?? ZONE_CATALOG.stowage;
+      const cat = ZONE_CATALOG[z.type] ?? ZONE_CATALOG.storage;
       const nw = Math.max(cat.minWidth, snapToGrid(width));
       const nh = Math.max(cat.minHeight, snapToGrid(height));
       return clampZoneToHull(
@@ -2039,6 +2044,10 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       state.activeDrill,
       state.breachRect
     );
+    const beforeRep = state.activeDrill === 'hull_breach' ? state.report : res.beforeReport;
+    const afterRep = finalReport;
+    const beforeEgress = egressEndpointFromReport(beforeRep.egress);
+    const afterEgress = egressEndpointFromReport(afterRep.egress);
     const beforeViolations = res.beforeReport.criticalCount + res.beforeReport.warningCount;
     const afterViolations = res.afterReport.criticalCount + res.afterReport.warningCount;
     set({
@@ -2059,8 +2068,12 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
         beforeWarning: res.beforeReport.warningCount,
         afterWarning: res.afterReport.warningCount,
         violationsFixed: Math.max(0, beforeViolations - afterViolations),
-        beforeWorstEgressM: res.beforeReport.egress.worstCaseDistanceM,
-        afterWorstEgressM: res.afterReport.egress.worstCaseDistanceM,
+        beforeWorstEgressM: beforeRep.egress.worstCaseDistanceM,
+        afterWorstEgressM: afterRep.egress.worstCaseDistanceM,
+        beforeEgressReachable: beforeEgress.reachable,
+        afterEgressReachable: afterEgress.reachable,
+        beforeEgressAssessed: Boolean(beforeEgress.assessed),
+        afterEgressAssessed: Boolean(afterEgress.assessed),
         elapsedMs: res.elapsedMs,
         iterations: res.iterations,
         previousZones,
@@ -2517,10 +2530,12 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   setAiProposal: (proposal) => set({ aiProposal: proposal }),
 
-  acceptAiProposal: () => {
+  acceptAiProposal: (candidate) => {
     const state = get();
-    const proposal = state.aiProposal;
-    if (!proposal) return;
+    const proposal = candidate ?? state.aiProposal;
+    if (!proposal || (candidate && (candidate.beforeMission !== state.mission || candidate.beforeZones !== state.zones))) {
+      return false;
+    }
 
     const beforeSnap = state.saveSnapshot(
       `${state.mission.name} (Before AI Optimize ${state.report.score}/100)`
@@ -2545,18 +2560,22 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       past: pushHistory(state),
       future: [],
       aiProposal: null,
+      pendingHullPreview: null,
+      hullValidationError: null,
+      lastOptimization: null,
       lastRuleFix: {
         ruleId: proposal.id,
         ruleCode: 'ADAPTION-AI-OPT',
         category: 'NHV',
         title: proposal.title,
-        actionTaken: `${proposal.changes.length} layout adjustment(s): ${proposal.beforeReport.score} → ${report.score}/100`,
+        actionTaken: proposal.strategySummary,
         beforeScore: proposal.beforeReport.score,
         afterScore: report.score,
         affectedZoneIds: proposal.changes.map((c) => c.zoneId),
         timestamp: Date.now(),
       },
     });
+    return true;
   },
 
   rejectAiProposal: () => set({ aiProposal: null }),

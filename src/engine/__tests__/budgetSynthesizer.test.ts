@@ -36,6 +36,10 @@ describe('Budget & Materials Full-Habitat Synthesizer', () => {
       result.recommended.report.violations.some((v) => v.id === 'geom-overlap' || v.id === 'geom-oob')
     ).toBe(false);
     expect(result.alternatives.length).toBeGreaterThanOrEqual(1);
+    for (const alternative of result.alternatives) {
+      expect(alternative.costBreakdown.totalProgramCostM).toBeLessThanOrEqual(450);
+      expect(alternative.report.resources.status).toBe('adequate');
+    }
   });
 
   it('reports honest infeasibility for impossibly low budgets without dropping required crew or life-support', () => {
@@ -56,6 +60,29 @@ describe('Budget & Materials Full-Habitat Synthesizer', () => {
     expect(result.recommended.mission.durationDays).toBe(365);
     expect(result.recommended.report.resources.status).toBe('adequate');
     expect(result.tradeoffNotes.some((n) => n.toLowerCase().includes('below'))).toBe(true);
+  });
+
+  it('rejects a cap one dollar below the minimum and gives optional reserves only to affordable designs', () => {
+    const request = {
+      crewSize: 4,
+      durationDays: 90,
+      gravity: '1/6g',
+      launchProvider: 'super_heavy_reusable',
+      reserveDays: 10,
+    } as const;
+    const floor = synthesizeHabitatForBudget({ ...request, targetBudgetM: 0 });
+    expect(floor.minimumFeasibleBudgetM).not.toBeNull();
+    const minimum = floor.minimumFeasibleBudgetM!;
+    const below = synthesizeHabitatForBudget({
+      ...request, targetBudgetM: Number((minimum - 0.000001).toFixed(6)),
+    });
+    expect(below.feasibleWithinBudget).toBe(false);
+
+    const fit = synthesizeHabitatForBudget({ ...request, targetBudgetM: minimum });
+    expect(fit.feasibleWithinBudget).toBe(true);
+    expect(fit.recommended.costBreakdown.totalProgramCostM).toBeLessThanOrEqual(minimum);
+    expect(fit.recommended.mission.resources?.emergencyReserveDays).toBe(0);
+    expect(fit.recommended.report.resources.modeledSupportedDays).toBeGreaterThanOrEqual(90);
   });
 
   it('distinguishes surface ISRU regolith launch savings, acoustic aerogel damping, and borated PE storm shielding without double counting', () => {

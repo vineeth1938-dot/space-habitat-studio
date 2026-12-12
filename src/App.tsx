@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { Box, Maximize2, ShieldAlert, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { Box, ShieldAlert } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { Floorplan2D } from './components/Floorplan2D';
@@ -12,7 +12,38 @@ import { AuditReportModal } from './components/AuditReportModal';
 import { BudgetBuilderModal } from './components/BudgetBuilderModal';
 import { CustomModuleModal } from './components/CustomModuleModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { keepDialogFocus } from './components/StudioModal';
 import { useHabitatStore } from './store/habitatStore';
+
+function WorkspaceDrawer({ side, onClose }: { side: 'left' | 'right'; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement;
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    if (desktop.matches) {
+      useHabitatStore.getState().setMobileDrawer('none');
+      return;
+    }
+    const closeOnDesktop = () => {
+      if (desktop.matches) useHabitatStore.getState().setMobileDrawer('none');
+    };
+    desktop.addEventListener('change', closeOnDesktop);
+    dialog?.showModal();
+    return () => {
+      desktop.removeEventListener('change', closeOnDesktop);
+      dialog?.close();
+      if (trigger instanceof HTMLElement) trigger.focus();
+    };
+  }, []);
+  return (
+    <dialog ref={dialogRef} aria-label={side === 'left' ? 'Design settings' : 'Layout checks and improvement'}
+      onCancel={onClose} onKeyDown={keepDialogFocus} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      className={`m-0 h-dvh max-h-none max-w-[90vw] bg-white p-0 shadow-xl backdrop:bg-slate-900/35 ${side === 'right' ? 'left-auto right-0' : ''}`}>
+      {side === 'left' ? <LeftSidebar isMobileDrawer /> : <EngineeringInspector isMobileDrawer />}
+    </dialog>
+  );
+}
 
 export const App: React.FC = () => {
   const {
@@ -20,9 +51,7 @@ export const App: React.FC = () => {
     viewportMode,
     mobileDrawer,
     report,
-    setViewportMode,
     setMobileDrawer,
-    runAutoOptimize,
     fetchLiveWeather,
     refreshAiStatus,
   } = useHabitatStore();
@@ -34,12 +63,13 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT')
+          target.tagName === 'SELECT' || target.isContentEditable)
       ) {
         return;
       }
@@ -87,7 +117,7 @@ export const App: React.FC = () => {
   return (
     <ErrorBoundary panelName="Space Habitat Studio">
       <div className="h-dvh w-screen flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)] overflow-hidden">
-        {!isFullScreen3DWalk && <TopBar />}
+        <TopBar />
         {!isFullScreen3DWalk && <JudgeTourBanner />}
 
         {isFullScreen3DWalk && (
@@ -107,23 +137,8 @@ export const App: React.FC = () => {
               </ErrorBoundary>
             </div>
 
-            {/* Mobile Slide-Over Drawers */}
             {mobileDrawer !== 'none' && (
-              <div
-                className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs lg:hidden flex"
-                onClick={() => setMobileDrawer('none')}
-              >
-                <div
-                  className={`h-full shadow-xl ${mobileDrawer === 'right' ? 'ml-auto' : ''}`}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {mobileDrawer === 'left' ? (
-                    <LeftSidebar isMobileDrawer />
-                  ) : (
-                    <EngineeringInspector isMobileDrawer />
-                  )}
-                </div>
-              </div>
+              <WorkspaceDrawer side={mobileDrawer} onClose={() => setMobileDrawer('none')} />
             )}
 
             {/* Center Drafting & Split Workspace */}
@@ -137,25 +152,18 @@ export const App: React.FC = () => {
                     className="frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
                   >
                     <Box className="w-3 h-3 text-sky-700" />
-                    <span>Zones</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={runAutoOptimize}
-                    className="rounded-full px-2.5 py-1 inline-flex items-center gap-1 bg-sky-600 text-white text-[11px] font-semibold shadow-xs cursor-pointer"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Optimize</span>
+                    <span>Design</span>
                   </button>
                 </div>
 
                 <button
                   type="button"
+                  aria-label={`Checks, modeled layout score ${report.score} of 100`}
                   onClick={() => setMobileDrawer('right')}
                   className="pointer-events-auto frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)] cursor-pointer"
                 >
                   <ShieldAlert className="w-3 h-3 text-amber-600" />
-                  <span>{report.score}/100</span>
+                  <span>Checks {report.score}/100</span>
                 </button>
               </div>
 
@@ -165,27 +173,6 @@ export const App: React.FC = () => {
                     <Floorplan2D />
                   </ErrorBoundary>
 
-                  {/* Idea C: Rounded Frosted-White Live 3D Picture-in-Picture Corner Card */}
-                  <div
-                    data-testid="pip-3d-card"
-                    className="hidden sm:block absolute bottom-3 right-3 z-20 w-[248px] h-[156px] xl:w-[292px] xl:h-[184px] rounded-2xl p-1.5 frosted-pill shadow-lg"
-                  >
-                    <div className="w-full h-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-slate-900/5">
-                      <ErrorBoundary panelName="Live 3D Corner Preview">
-                        <Viewport3D pipMode />
-                      </ErrorBoundary>
-                    </div>
-                  </div>
-
-                  {/* Mobile Quick Expand 3D Pill (<640px) */}
-                  <button
-                    type="button"
-                    onClick={() => setViewportMode('3d')}
-                    className="sm:hidden absolute bottom-3 right-2.5 z-20 frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-primary)] cursor-pointer"
-                  >
-                    <Maximize2 className="w-3 h-3 text-sky-700" />
-                    <span>Expand 3D</span>
-                  </button>
                 </div>
               ) : (
                 <div className="flex-1 flex flex-col min-h-0">

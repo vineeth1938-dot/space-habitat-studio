@@ -1,5 +1,10 @@
 import { ENGINEERING_REFERENCES, NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
 import {
+  egressEndpointFromReport,
+  formatEgressEndpoint,
+  formatEgressTransition,
+} from '../engine/egressSummary';
+import {
   EvaluationReport,
   HabitatCostBreakdown,
   LayoutSnapshot,
@@ -273,7 +278,7 @@ export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
   </div>
 
   <div class="grid">
-    <div class="card"><div class="k">Modeled Design Score</div><div class="v">${rs.score} / 100</div></div>
+    <div class="card"><div class="k">Modeled layout score</div><div class="v">${rs.score} / 100</div><div class="sub">Layout rules only · resources separate</div></div>
     <div class="card"><div class="k">Resource Adequacy</div><div class="v">${escapeHtml(re.assessed ? `${re.modeledSupportedDays}/${re.missionDays}d (${re.status})` : 'Not Assessed')}</div></div>
     <div class="card"><div class="k">NHV / Crewmember</div><div class="v">${rs.nhvPerCrewM3} / ${rs.requiredNhvPerCrewM3} m³</div></div>
     <div class="card"><div class="k">Pressurized Mass &amp; Cost</div><div class="v">${(rs.estimatedMassKg / 1000).toFixed(1)} t ($${rs.estimatedLaunchCostUsdM}M)</div></div>
@@ -452,37 +457,41 @@ export function downloadJudgeComparisonPng(leftSnap: LayoutSnapshot, rightSnap: 
   const leftIssues = leftSnap.report.criticalCount + leftSnap.report.warningCount;
   const rightIssues = rightSnap.report.criticalCount + rightSnap.report.warningCount;
   const issuesResolved = leftIssues - rightIssues;
+  const leftEgress = egressEndpointFromReport(leftSnap.report.egress);
+  const rightEgress = egressEndpointFromReport(rightSnap.report.egress);
+  const egressTransition = formatEgressTransition(leftEgress, rightEgress, true);
   const timeSavedSec =
-    leftSnap.report.egress.overallReachable && rightSnap.report.egress.overallReachable
+    egressTransition.beforeState === 'reachable' && egressTransition.afterState === 'reachable'
       ? Number(
           (
             leftSnap.report.egress.worstCaseTimeSec - rightSnap.report.egress.worstCaseTimeSec
           ).toFixed(1)
         )
       : 0;
-  const egressSummary =
-    !leftSnap.report.egress.overallReachable && rightSnap.report.egress.overallReachable
-      ? `UNBLOCKED (${rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m / ${rightSnap.report.egress.worstCaseTimeSec}s)`
-      : rightSnap.report.egress.overallReachable
-        ? `${rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (${timeSavedSec >= 0 ? `-${timeSavedSec}s saved` : `+${Math.abs(timeSavedSec)}s`})`
-        : 'BLOCKED';
+  const egressSummary = egressTransition.valueText;
 
   const kpis = [
     {
-      title: 'READINESS SCORE DELTA',
+      title: 'MODELED LAYOUT SCORE DELTA',
       main: `${leftSnap.report.score} → ${rightSnap.report.score} / 100`,
-      sub: `${scoreDelta >= 0 ? '+' : ''}${scoreDelta} pts NASA-STD-3001 readiness`,
+      sub: `${scoreDelta >= 0 ? '+' : ''}${scoreDelta} pts (layout rules only)`,
       accent: scoreDelta >= 0 ? '#059669' : '#E11D48',
     },
     {
       title: 'WORST A* EGRESS & TIME SAVED',
       main: egressSummary,
-      sub: `Baseline: ${
-        leftSnap.report.egress.overallReachable
-          ? `${leftSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (${leftSnap.report.egress.worstCaseTimeSec}s)`
-          : 'BLOCKED'
-      }`,
-      accent: '#0284C7',
+      sub:
+        egressTransition.beforeState === 'reachable' && egressTransition.afterState === 'reachable'
+          ? `Baseline: ${formatEgressEndpoint(leftEgress, true)} (${timeSavedSec >= 0 ? `-${timeSavedSec}s saved` : `+${Math.abs(timeSavedSec)}s`})`
+          : `Baseline: ${formatEgressEndpoint(leftEgress, true)}`,
+      accent:
+        egressTransition.afterState === 'blocked'
+          ? '#E11D48'
+          : egressTransition.tone === 'success'
+            ? '#059669'
+            : egressTransition.afterState === 'unassessed'
+              ? '#64748B'
+              : '#0284C7',
     },
     {
       title: 'VOL / MASS / LAUNCH COST',
@@ -594,6 +603,11 @@ export function printJudgeComparisonPdf(leftSnap: LayoutSnapshot, rightSnap: Lay
   const scoreDelta = rightSnap.report.score - leftSnap.report.score;
   const leftIssues = leftSnap.report.criticalCount + leftSnap.report.warningCount;
   const rightIssues = rightSnap.report.criticalCount + rightSnap.report.warningCount;
+  const egressTransition = formatEgressTransition(
+    egressEndpointFromReport(leftSnap.report.egress),
+    egressEndpointFromReport(rightSnap.report.egress),
+    true
+  );
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -614,11 +628,11 @@ export function printJudgeComparisonPdf(leftSnap: LayoutSnapshot, rightSnap: Lay
 </head>
 <body>
   <h1>SPACE HABITAT STUDIO — BEFORE VS. AFTER JUDGE SUMMARY</h1>
-  <div class="sub">Baseline: ${escapeHtml(leftSnap.name)} → Candidate: ${escapeHtml(rightSnap.name)}</div>
+  <div class="sub">Baseline: ${escapeHtml(leftSnap.name)} → Candidate: ${escapeHtml(rightSnap.name)} • ${escapeHtml(NON_CERTIFICATION_NOTICE)}</div>
   <div class="grid">
-    <div class="card"><div class="k">Readiness Score Delta</div><div class="v">${leftSnap.report.score} → ${rightSnap.report.score} (${scoreDelta >= 0 ? '+' : ''}${scoreDelta} pts)</div></div>
+    <div class="card"><div class="k">Modeled layout score delta</div><div class="v">${leftSnap.report.score} → ${rightSnap.report.score} (${scoreDelta >= 0 ? '+' : ''}${scoreDelta} pts, layout rules only)</div></div>
     <div class="card"><div class="k">Violations Resolved</div><div class="v">${Math.max(0, leftIssues - rightIssues)} Resolved (${rightIssues} open)</div></div>
-    <div class="card"><div class="k">Worst A* Egress &amp; Time</div><div class="v">${leftSnap.report.egress.overallReachable ? `${leftSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (${leftSnap.report.egress.worstCaseTimeSec}s)` : 'BLOCKED'} → ${rightSnap.report.egress.overallReachable ? `${rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (${rightSnap.report.egress.worstCaseTimeSec}s)` : 'BLOCKED'}</div></div>
+    <div class="card"><div class="k">Worst A* Egress &amp; Time</div><div class="v">${escapeHtml(egressTransition.valueText)}</div></div>
     <div class="card"><div class="k">Gross Vol / Mass / Launch</div><div class="v">${rightSnap.report.grossVolumeM3}m³ • ${(rightSnap.report.estimatedMassKg / 1000).toFixed(1)}t • $${rightSnap.report.estimatedLaunchCostM}M</div></div>
   </div>
 </body>

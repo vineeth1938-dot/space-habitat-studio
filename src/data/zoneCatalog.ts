@@ -166,7 +166,7 @@ export const ZONE_CATALOG: Record<ZoneType, ZoneCatalogEntry> = {
     type: 'storm_shelter',
     label: 'Radiation Storm Shelter',
     shortLabel: 'SHELTER',
-    description: 'Water-wall / HDPE-shielded SPE refuge core; pairs with Stowage mass buffers.',
+    description: 'Water-wall / HDPE-shielded SPE refuge core; pairs with Storage mass buffers.',
     defaultWidth: 2.25,
     defaultHeight: 2.0,
     minWidth: 1.5,
@@ -185,10 +185,33 @@ export const ZONE_CATALOG: Record<ZoneType, ZoneCatalogEntry> = {
     equipmentFraction: 0.22,
     massDensityKgPerM3: 380,
   },
-  stowage: {
-    type: 'stowage',
-    label: 'Stowage & Water Bags',
-    shortLabel: 'STOWAGE',
+  work: {
+    type: 'work',
+    label: 'Workstation',
+    shortLabel: 'WORK',
+    description: 'Occupied desk and console bay for routine work. Lighting, noise and outfitting are conceptual model inputs.',
+    defaultWidth: 2.0,
+    defaultHeight: 1.75,
+    minWidth: 1.25,
+    minHeight: 1.25,
+    defaultZHeight: 2.2,
+    color: '#4f46e5',
+    accentColor: '#a5b4fc',
+    noiseEmitDba: 45,
+    illuminanceLux: 300,
+    isQuietZone: false,
+    isContaminationSource: false,
+    isContaminationSensitive: false,
+    isOccupied: true,
+    isEquipmentOnly: false,
+    isWaterMassShield: false,
+    equipmentFraction: 0.28,
+    massDensityKgPerM3: 125,
+  },
+  storage: {
+    type: 'storage',
+    label: 'Storage & Water Bags',
+    shortLabel: 'STORAGE',
     description: 'CTB logistics bags, food & potable water bladders (TransHab SPE mass shield).',
     defaultWidth: 1.75,
     defaultHeight: 1.25,
@@ -238,7 +261,7 @@ export const ZONE_TYPES_LIST: ZoneCatalogEntry[] = Object.values(ZONE_CATALOG).f
 );
 
 export function getZoneEffectiveCatalog(zone: ZoneNode): ZoneCatalogEntry {
-  const base = ZONE_CATALOG[zone.type] ?? ZONE_CATALOG.stowage;
+  const base = ZONE_CATALOG[zone.type] ?? ZONE_CATALOG.storage;
   if (!zone.customSpec) return base;
   return {
     ...base,

@@ -259,9 +259,9 @@ export function sanitizeMissionConfig(mission: MissionConfig): MissionConfig {
         : {}),
       ...(typeof rawMats.targetBudgetM === 'number' &&
       Number.isFinite(rawMats.targetBudgetM) &&
-      rawMats.targetBudgetM > 0
+      rawMats.targetBudgetM >= 0
         ? {
-            targetBudgetM: Number(clampFinite(rawMats.targetBudgetM, 5, 50000).toFixed(1)),
+            targetBudgetM: rawMats.targetBudgetM,
           }
         : {}),
     };
@@ -618,7 +618,7 @@ export function clampZoneToHull(
   }
 
   const { width, depth, wall } = getHullBounds(hull);
-  const cat = ZONE_CATALOG[zone.type] ?? ZONE_CATALOG.stowage;
+  const cat = ZONE_CATALOG[zone.type] ?? ZONE_CATALOG.storage;
   const preset = hull.footprintPreset ?? 'legacy_hull';
 
   let w = snapToGrid(zone.width);
@@ -680,10 +680,11 @@ export function sanitizeZoneNode(
 ): ZoneNode | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.type !== 'string' || !(obj.type in ZONE_CATALOG)) {
+  const type = obj.type === 'stowage' ? 'storage' : obj.type;
+  if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(ZONE_CATALOG, type)) {
     return null;
   }
-  const zoneType = obj.type as ZoneNode['type'];
+  const zoneType = type as ZoneNode['type'];
   const cat = ZONE_CATALOG[zoneType];
   const rotRaw = Number(obj.rotation);
   const rotation: 0 | 90 | 180 | 270 =
@@ -694,7 +695,7 @@ export function sanitizeZoneNode(
       : `${zoneType}-${fallbackIndex}`;
   const label =
     typeof obj.label === 'string' && obj.label.trim().length > 0
-      ? obj.label.trim().slice(0, 60)
+      ? obj.label.trim().replace(/\bstowage\b/gi, (word) => word[0] === 'S' ? 'Storage' : 'storage').slice(0, 60)
       : cat.label;
 
   let customSpec: CustomZoneSpec | undefined;
@@ -1120,14 +1121,14 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
 
     structuralMassKg = structureVolumeM3 * hullMat.effectiveShellDensityKgPerM3;
     launchedStructuralKg = structuralMassKg * hullMat.launchMassFraction;
-    const structFabM = Number(((structuralMassKg * hullMat.fabCostUsdPerKg) / 1_000_000).toFixed(2));
+    const structFabM = (structuralMassKg * hullMat.fabCostUsdPerKg) / 1_000_000;
 
     interiorMassKg = baseOutfittingMassKg * intMat.massFactor;
-    const intFabM = Number(((interiorMassKg * intMat.fabCostUsdPerKg) / 1_000_000).toFixed(2));
+    const intFabM = (interiorMassKg * intMat.fabCostUsdPerKg) / 1_000_000;
 
     shieldingMassKg = usableFootprintAreaM2 * hull.decks * shieldMat.massPerM2FloorKg;
     launchedShieldingKg = shieldingMassKg * shieldMat.launchMassFraction;
-    const shieldFabM = Number(((shieldingMassKg * shieldMat.fabCostUsdPerKg) / 1_000_000).toFixed(2));
+    const shieldFabM = (shieldingMassKg * shieldMat.fabCostUsdPerKg) / 1_000_000;
 
     const resCfg = mission.resources;
     const eclssHardwareFactorKg = resCfg?.configured
@@ -1136,34 +1137,27 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
         resCfg.waterProcessingCapacityKgPerDay * 18 +
         resCfg.availableEclssPowerKw * 48
       : mission.crewSize * 95;
-    const eclssCostM = Number(
-      ((eclssHardwareFactorKg * 6800 + consumablesMassKg * 420) / 1_000_000).toFixed(2)
-    );
+    const eclssCostM = (eclssHardwareFactorKg * 6800 + consumablesMassKg * 420) / 1_000_000;
 
     estimatedMassKg = Math.round(
       structuralMassKg + interiorMassKg + shieldingMassKg + consumablesMassKg
     );
-    const totalLaunchedMassKg = Math.round(
-      launchedStructuralKg + interiorMassKg + launchedShieldingKg + consumablesMassKg
-    );
-    const launchCostM = Number(((totalLaunchedMassKg * launchPerKg) / 1_000_000).toFixed(2));
+    const launchedMassKg = launchedStructuralKg + interiorMassKg + launchedShieldingKg + consumablesMassKg;
+    const totalLaunchedMassKg = Math.round(launchedMassKg);
+    const launchCostM = (launchedMassKg * launchPerKg) / 1_000_000;
     estimatedLaunchCostM = Number(launchCostM.toFixed(1));
 
-    const fabricationAndHardwareCostM = Number(
-      (structFabM + intFabM + shieldFabM + eclssCostM).toFixed(2)
-    );
-    const integrationContingencyM = Number(
-      ((fabricationAndHardwareCostM + launchCostM) * 0.15).toFixed(2)
-    );
-    const totalProgramCostM = Number(
-      (fabricationAndHardwareCostM + launchCostM + integrationContingencyM).toFixed(1)
-    );
+    const fabricationAndHardwareCostM = structFabM + intFabM + shieldFabM + eclssCostM;
+    const subtotalM = fabricationAndHardwareCostM + launchCostM;
+    const integrationContingencyM = subtotalM * 0.15;
+    // Round the final estimate upward to the dollar before applying a budget cap.
+    const totalProgramCostM = Math.ceil(subtotalM * 1.15 * 1_000_000) / 1_000_000;
 
     const targetBudgetM =
       typeof mats.targetBudgetM === 'number' &&
       Number.isFinite(mats.targetBudgetM) &&
-      mats.targetBudgetM > 0
-        ? Number(mats.targetBudgetM.toFixed(1))
+      mats.targetBudgetM >= 0
+        ? mats.targetBudgetM
         : null;
     const withinBudget = targetBudgetM !== null ? totalProgramCostM <= targetBudgetM : null;
     const budgetDeltaM =
@@ -1226,7 +1220,7 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
         massKg: estimatedMassKg,
         launchedMassKg: totalLaunchedMassKg,
         costM: Number(launchCostM.toFixed(2)),
-        notes: `$${launchPerKg.toLocaleString()}/kg × ${totalLaunchedMassKg.toLocaleString()} kg launched`,
+        notes: `$${launchPerKg.toLocaleString()}/kg × ${launchedMassKg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg launched`,
       },
       {
         id: 'bom-integration',

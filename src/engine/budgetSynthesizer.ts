@@ -79,7 +79,7 @@ export interface BudgetDesignAlternative {
 export interface BudgetSynthesisResult {
   request: BudgetSynthesisRequest;
   feasibleWithinBudget: boolean;
-  minimumFeasibleBudgetM: number;
+  minimumFeasibleBudgetM: number | null;
   recommended: BudgetDesignAlternative;
   alternatives: BudgetDesignAlternative[];
   candidatesEvaluatedCount: number;
@@ -111,7 +111,7 @@ function findNonOverlappingSlot(
       if (!isRectInsideHull(x, y, w, h, hull)) continue;
       const cand: ZoneNode = {
         id: 'cand',
-        type: 'stowage',
+        type: 'storage',
         label: 'cand',
         deck,
         x,
@@ -138,17 +138,17 @@ function buildRequiredZoneSeed(
   for (let i = 0; i < bunks; i++) requiredTypes.push('crew_quarters');
   const hygCount = Math.ceil(crewSize / 4);
   for (let i = 0; i < hygCount; i++) requiredTypes.push('hygiene');
-  requiredTypes.push('airlock', 'storm_shelter', 'eclss', 'galley', 'stowage');
+  requiredTypes.push('airlock', 'storm_shelter', 'eclss', 'galley', 'storage');
   if (durationDays >= 60) requiredTypes.push('medical');
   if (durationDays > 30) requiredTypes.push('exercise');
-  if (includeExtras) requiredTypes.push('stowage');
+  if (includeExtras) requiredTypes.push('storage');
 
   const decks = Math.max(1, hull.decks);
   const assignDeck = (t: ZoneType, idx: number): number => {
     if (decks === 1) return 0;
     if (decks === 2) {
       if (t === 'exercise' || t === 'hygiene' || t === 'galley') return 1;
-      if (t === 'crew_quarters' || t === 'storm_shelter' || t === 'eclss' || t === 'stowage') return 0;
+      if (t === 'crew_quarters' || t === 'storm_shelter' || t === 'eclss' || t === 'storage') return 0;
       return idx % 2;
     }
     if (t === 'crew_quarters' || t === 'storm_shelter') return 0;
@@ -207,7 +207,7 @@ function buildRequiredZoneSeed(
 
 function requiredFloorAreaForCrew(crewSize: number, durationDays: number): number {
   let reqArea = Math.ceil(crewSize / 2) * 3.8 + Math.ceil(crewSize / 4) * 2.5;
-  reqArea += 2.2 + 3.2 + 2.4 + 4.0 + 3.0; // airlock + storm + eclss + galley + stowage
+  reqArea += 2.2 + 3.2 + 2.4 + 4.0 + 3.0; // airlock + storm + eclss + galley + storage
   if (durationDays >= 60) reqArea += 3.5; // medical
   if (durationDays > 30) reqArea += 3.6; // exercise
   // Add ~55% circulation corridor / acoustic buffer margin
@@ -218,7 +218,6 @@ interface RawCandidateSpec {
   id: string;
   label: string;
   eclssMode: 'open_loop' | 'regenerative';
-  eclssRes: MissionResourcesConfig;
   hull: HullGeometry;
   hullMatId: HullMaterialId;
   hullShortName: string;
@@ -228,6 +227,7 @@ interface RawCandidateSpec {
   quickCostM: number;
   quickScoreProxy: number;
   quickNhvPerCrew: number;
+  viableSeed: boolean;
   quickShieldingGcm2: number;
 }
 
@@ -243,9 +243,7 @@ export function synthesizeHabitatForBudget(
   const durationDays = clampInt(rawReq.durationDays, 7, 1000, 180);
   const reserveDays = clampInt(rawReq.reserveDays ?? 5, 0, 60, 5);
   const targetBudgetM =
-    Number.isFinite(rawReq.targetBudgetM) && rawReq.targetBudgetM > 0
-      ? Number(rawReq.targetBudgetM.toFixed(1))
-      : 350;
+    Number.isFinite(rawReq.targetBudgetM) ? Math.max(0, rawReq.targetBudgetM) : 350;
   const gravity: GravityRegime = rawReq.gravity ?? '3/8g';
   const launchProvider: LaunchProviderId = rawReq.launchProvider ?? 'commercial_heavy';
   const priority: BudgetDesignPriority = rawReq.priority ?? 'balanced';
@@ -288,45 +286,57 @@ export function synthesizeHabitatForBudget(
     zHeight: 2.2,
     rotation: 0,
   };
-  const eclssConfigs = [
-    {
-      mode: 'open_loop' as const,
-      res: createOpenLoopBaselineResources(crewSize, durationDays, {
-        reserveDays,
-        includeMinimalHygieneFlush: durationDays >= 30,
-      }),
-    },
-    {
-      mode: 'regenerative' as const,
-      res: createRegenerativeStudyResources(crewSize, durationDays, { reserveDays }),
-    },
-  ].map((cfg) => {
-    const consumablesMassKg = evaluateMissionResources(
-      {
-        name: 'probe',
-        crewSize,
-        durationDays,
-        gravity,
-        hull: { type: 'rigid_cylinder', diameter: 7, length: 12, decks: 1, wallThickness: 0.2 },
-        resources: cfg.res,
-      },
-      [probeEclssZone]
-    ).carriedConsumablesMassKg;
+  const probeMission: MissionConfig = {
+    name: 'probe', crewSize, durationDays, gravity,
+    hull: { type: 'rigid_cylinder', diameter: 7, length: 12, decks: 1, wallThickness: 0.2 },
+  };
+  const resourceCache = new Map<string, MissionResourcesConfig>();
+  const resourcesFor = (
+    mode: BudgetDesignAlternative['eclssMode'], days: number
+  ): MissionResourcesConfig => {
+    const key = `${mode}-${days}`;
+    const cached = resourceCache.get(key);
+    if (cached) return cached;
+    const resources = mode === 'open_loop'
+      ? createOpenLoopBaselineResources(crewSize, durationDays, {
+          reserveDays: days,
+          includeMinimalHygieneFlush: durationDays >= 30,
+        })
+      : createRegenerativeStudyResources(crewSize, durationDays, { reserveDays: days });
+    const balance = evaluateMissionResources({ ...probeMission, resources }, [probeEclssZone]);
+    const water = balance.subsystems.potableWater;
+    if (water.shortfallKg > 0 || !water.reserveMet) {
+      resources.storedPotableWaterKg += Math.ceil(100 * (
+        water.shortfallKg + Math.max(0, water.reserveRequiredKg - water.endingInventoryKg)
+      )) / 100 + 0.01;
+    }
+    resourceCache.set(key, resources);
+    return resources;
+  };
+
+  const eclssConfigs = (['open_loop', 'regenerative'] as const).map((mode) => {
+    const res = resourcesFor(mode, 0);
+    const balance = evaluateMissionResources({ ...probeMission, resources: res }, [probeEclssZone]);
+    const consumablesMassKg = balance.carriedConsumablesMassKg;
     const eclssHardwareFactorKg =
-      cfg.res.co2RemovalCapacityKgPerDay * 32 +
-      cfg.res.o2GenerationCapacityKgPerDay * 45 +
-      cfg.res.waterProcessingCapacityKgPerDay * 18 +
-      cfg.res.availableEclssPowerKw * 48;
+      res.co2RemovalCapacityKgPerDay * 32 +
+      res.o2GenerationCapacityKgPerDay * 45 +
+      res.waterProcessingCapacityKgPerDay * 18 +
+      res.availableEclssPowerKw * 48;
     const eclssCostM = (eclssHardwareFactorKg * 6800 + consumablesMassKg * 420) / 1_000_000;
-    return { ...cfg, consumablesMassKg, eclssCostM };
+    return { mode, consumablesMassKg, eclssCostM, adequate: balance.status === 'adequate' };
   });
 
+  const customLaunchCostPerKgUsd = typeof rawReq.customLaunchCostPerKgUsd === 'number' &&
+    Number.isFinite(rawReq.customLaunchCostPerKgUsd)
+    ? clampInt(rawReq.customLaunchCostPerKgUsd, 100, 100000, 5000)
+    : undefined;
   const launchPerKg = getLaunchCostPerKg(gravity, {
     hullMaterial: 'al_li_2195',
     interiorMaterial: 'al_isogrid',
     shieldingMaterial: 'hdpe_polyethylene',
     launchProvider,
-    customLaunchCostPerKgUsd: rawReq.customLaunchCostPerKgUsd,
+    customLaunchCostPerKgUsd,
   });
 
   // Build hull sizing options (compact minimum-viable, balanced, spacious)
@@ -371,7 +381,7 @@ export function synthesizeHabitatForBudget(
       const deckHeight = 2.55;
       const nhvFloorPerDeck = (reqTotalNhvM3 / 0.72) / (decks * (deckHeight - 0.12));
 
-      const scaleFactors = [0.92, 1.05, 1.24];
+      const scaleFactors = [0.82, 0.92, 1.05, 1.24, 1.48];
       for (const sf of scaleFactors) {
         const desiredUsableArea = Math.max(targetUsablePerDeck, nhvFloorPerDeck * 0.96) * sf;
         const wallT = hullMat.id === 'sintered_regolith' ? 0.3 : 0.2;
@@ -433,12 +443,15 @@ export function synthesizeHabitatForBudget(
           baseOutfittingMassKg +=
             Math.max(0, z.width * z.height * z.zHeight) * cat.massDensityKgPerM3 * 0.38;
         }
-        const quickNhv =
-          ((baseMetrics.grossVolumeM3 -
-            baseMetrics.structureVolumeM3 -
-            baseMetrics.equipmentVolumeM3) *
-            0.88) /
-          crewSize;
+        const innerVolume = baseMetrics.grossVolumeM3 - baseMetrics.structureVolumeM3;
+        const availableVolume = innerVolume * (hullType === 'surface_dome' ? 0.86 : 0.9);
+        const quickNhv = (availableVolume - baseMetrics.equipmentVolumeM3) / crewSize;
+        const viableGeometry = Number(quickNhv.toFixed(1)) >= reqNhvPerCrew &&
+          seedZones.every((z, index) =>
+            isRectInsideHull(z.x, z.y, z.width, z.height, hull) &&
+            seedZones.slice(0, index).every((peer) =>
+              peer.deck !== z.deck || getRectOverlapArea(z, peer) <= 0.02)
+          );
         const structMassKg =
           baseMetrics.structureVolumeM3 * hullMat.effectiveShellDensityKgPerM3;
         const launchedStructKg = structMassKg * hullMat.launchMassFraction;
@@ -462,7 +475,7 @@ export function synthesizeHabitatForBudget(
                 launchedStructKg + intMassKg + launchedShieldKg + eclss.consumablesMassKg;
               const launchCostM = (launchedTotalKg * launchPerKg) / 1_000_000;
               const fabAndHwM = structFabM + intFabM + shieldFabM + eclss.eclssCostM;
-              const quickCostM = Number(((fabAndHwM + launchCostM) * 1.15).toFixed(1));
+              const quickCostM = (fabAndHwM + launchCostM) * 1.15;
 
               // Fast proxy utility combining budget margin, NHV adequacy, and shielding
               const overBudgetPenalty =
@@ -479,7 +492,6 @@ export function synthesizeHabitatForBudget(
                 id: `cand-${seq}`,
                 label: `${hullMat.shortName} + ${intMat.shortName} + ${shieldMat.shortName} (${decks}D ${eclss.mode === 'regenerative' ? 'Regen' : 'Open'})`,
                 eclssMode: eclss.mode,
-                eclssRes: eclss.res,
                 hull,
                 hullMatId: hullMat.id,
                 hullShortName: hullMat.shortName,
@@ -489,6 +501,7 @@ export function synthesizeHabitatForBudget(
                 quickCostM,
                 quickScoreProxy,
                 quickNhvPerCrew: quickNhv,
+                viableSeed: viableGeometry && eclss.adequate,
                 quickShieldingGcm2,
               });
             }
@@ -498,42 +511,24 @@ export function synthesizeHabitatForBudget(
     }
   }
 
-  // Select diverse shortlist (max 4 candidates) to keep full A* + SA synthesis < 400ms
-  const shortlistMap = new Map<string, RawCandidateSpec>();
-  const addShortlist = (c: RawCandidateSpec | undefined) => {
-    if (c && !shortlistMap.has(c.id) && shortlistMap.size < 4) {
-      shortlistMap.set(c.id, c);
-    }
-  };
+  const viableSeeds = preScreened.filter((spec) => spec.viableSeed);
+  const screened = viableSeeds.length > 0 ? viableSeeds : preScreened;
+  const byCheapest = [...screened].sort((a, b) => a.quickCostM - b.quickCostM);
+  const affordable = screened.filter((spec) => spec.quickCostM <= targetBudgetM);
+  const ranked = [...affordable].sort((a, b) => b.quickScoreProxy - a.quickScoreProxy);
+  const bestVolume = [...affordable].sort((a, b) => b.quickNhvPerCrew - a.quickNhvPerCrew)[0];
+  const bestShielding = [...affordable].sort((a, b) => b.quickShieldingGcm2 - a.quickShieldingGcm2)[0];
+  const shortlist = [...new Set([byCheapest[0], ranked[0], bestVolume, bestShielding])].filter(Boolean);
 
-  const withinBudgetRaw = preScreened
-    .filter((c) => c.quickCostM <= targetBudgetM)
-    .sort((a, b) => b.quickScoreProxy - a.quickScoreProxy);
-  const byCheapest = [...preScreened].sort((a, b) => a.quickCostM - b.quickCostM);
-  const byVolume = [...preScreened].sort(
-    (a, b) => b.quickNhvPerCrew - a.quickNhvPerCrew
-  );
-  const byShielding = [...preScreened].sort(
-    (a, b) => b.quickShieldingGcm2 - a.quickShieldingGcm2
-  );
-  const byProxy = [...preScreened].sort((a, b) => b.quickScoreProxy - a.quickScoreProxy);
-
-  withinBudgetRaw.slice(0, 2).forEach(addShortlist);
-  addShortlist(byCheapest[0]);
-  addShortlist(byShielding.find((c) => c.quickCostM <= targetBudgetM * 1.2));
-  addShortlist(byVolume.find((c) => c.quickCostM <= targetBudgetM * 1.2));
-  byProxy.slice(0, 4).forEach(addShortlist);
-
-  const shortlist = Array.from(shortlistMap.values());
   const x10Telemetry = getStormPreset('extreme_x10');
 
-  const evaluated: BudgetDesignAlternative[] = shortlist.map((cand) => {
+  const evaluateCandidate = (cand: RawCandidateSpec): BudgetDesignAlternative => {
     const materials: HabitatMaterialsConfig = {
       hullMaterial: cand.hullMatId,
       interiorMaterial: cand.intMatId,
       shieldingMaterial: cand.shieldMatId,
       launchProvider,
-      customLaunchCostPerKgUsd: rawReq.customLaunchCostPerKgUsd,
+      customLaunchCostPerKgUsd,
       targetBudgetM,
     };
     const mission = sanitizeMissionConfig({
@@ -544,14 +539,23 @@ export function synthesizeHabitatForBudget(
       durationDays,
       gravity,
       hull: cand.hull,
-      resources: cand.eclssRes,
+      resources: resourcesFor(cand.eclssMode, 0),
       materials,
     });
-    const opt = autoOptimizeLayout(mission, cand.seedZones, 12);
-    const report = evaluateHabitat(mission, opt.zones);
+    const seedReport = evaluateHabitat(mission, cand.seedZones);
+    let zones = cand.seedZones;
+    let report = seedReport;
+    if (isViable(seedReport) && seedReport.costBreakdown.totalProgramCostM <= targetBudgetM) {
+      const opt = autoOptimizeLayout(mission, zones, 12);
+      if (isViable(opt.afterReport) &&
+          opt.afterReport.costBreakdown.totalProgramCostM <= seedReport.costBreakdown.totalProgramCostM) {
+        zones = opt.zones;
+        report = opt.afterReport;
+      }
+    }
     const stormStress = evaluateStormShelterStress(
       mission,
-      opt.zones,
+      zones,
       report,
       x10Telemetry
     );
@@ -565,25 +569,54 @@ export function synthesizeHabitatForBudget(
       summary: `${mission.hull.length}×${mission.hull.diameter}m ${mission.hull.decks}D • Score ${report.score}/100 • NHV ${report.nhvPerCrewM3} m³/CM • ${stormStress.shieldingArealDensityGcm2} g/cm²`,
       eclssMode: cand.eclssMode,
       mission,
-      zones: opt.zones,
+      zones,
       report,
       stormStress,
       costBreakdown: report.costBreakdown,
       withinBudget,
     };
-  });
+  };
 
-  // Valid mission-capable candidates
-  const validDesigns = evaluated.filter(
-    (e) =>
-      e.report.geometryValid &&
-      e.report.resources.status === 'adequate' &&
-      !e.report.violations.some((v) => v.id === 'geom-overlap' || v.id === 'geom-oob')
-  );
-  const pool = validDesigns.length > 0 ? validDesigns : evaluated;
+  function isViable(report: EvaluationReport): boolean {
+    return report.geometryValid &&
+      report.nhvPerCrewM3 >= reqNhvPerCrew &&
+      report.resources.status === 'adequate' &&
+      !report.violations.some((v) => v.id === 'geom-overlap' || v.id === 'geom-oob');
+  }
+
+  const evaluated = shortlist.map(evaluateCandidate);
+  const validDesigns = evaluated.filter((d) => isViable(d.report));
+  const fittingDesigns = validDesigns.filter((d) => d.withinBudget);
+  const minimumFeasibleBudgetM = validDesigns.length
+    ? Math.min(...validDesigns.map((d) => d.costBreakdown.totalProgramCostM))
+    : null;
+  const feasibleWithinBudget = fittingDesigns.length > 0;
+
+  // Start with full mission supplies. Allocate as many additional reserve days as
+  // the finalized shell, outfitting, launch and life-support costs can support.
+  const pool = feasibleWithinBudget
+    ? fittingDesigns.map((design) => {
+        let low = 0;
+        let high = reserveDays;
+        while (low < high) {
+          const days = Math.ceil((low + high) / 2);
+          const mission = { ...design.mission, resources: resourcesFor(design.eclssMode, days) };
+          const cost = computeHullMetrics(mission, design.zones).costBreakdown;
+          if (cost.totalProgramCostM <= targetBudgetM && evaluateMissionResources(mission, design.zones).status === 'adequate') low = days;
+          else high = days - 1;
+        }
+        if (low === 0) return design;
+        const mission = { ...design.mission, resources: resourcesFor(design.eclssMode, low) };
+        const report = evaluateHabitat(mission, design.zones);
+        return {
+          ...design, mission, report, costBreakdown: report.costBreakdown,
+          stormStress: evaluateStormShelterStress(mission, design.zones, report, x10Telemetry),
+        };
+      })
+    : validDesigns.length > 0 ? validDesigns : evaluated;
 
   const rankCandidate = (d: BudgetDesignAlternative): number => {
-    const budgetOkBonus = d.withinBudget ? 1000 : -Math.max(0, d.costBreakdown.totalProgramCostM - targetBudgetM) * 3;
+    const reserveBonus = (d.mission.resources?.emergencyReserveDays ?? 0) * 0.3;
     const priorityScore =
       priority === 'min_cost'
         ? -d.costBreakdown.totalProgramCostM * 0.6 + d.report.score * 0.4
@@ -595,7 +628,7 @@ export function synthesizeHabitatForBudget(
               Math.min(25, d.report.nhvPerCrewM3) * 0.8 +
               d.stormStress.shieldingArealDensityGcm2 * 0.6 -
               d.costBreakdown.totalProgramCostM * 0.03;
-    return budgetOkBonus + priorityScore;
+    return priorityScore + reserveBonus;
   };
 
   const sortedByRank = [...pool].sort((a, b) => rankCandidate(b) - rankCandidate(a));
@@ -608,8 +641,8 @@ export function synthesizeHabitatForBudget(
   );
 
   const recommended = {
-    ...sortedByRank[0],
-    badge: sortedByRank[0].withinBudget ? 'Recommended Fit' : 'Closest Below-Gap',
+    ...(feasibleWithinBudget ? sortedByRank[0] : sortedByCost[0]),
+    badge: feasibleWithinBudget ? 'Recommended Fit' : 'Cost Estimate',
   };
 
   const alternatives: BudgetDesignAlternative[] = [recommended];
@@ -632,11 +665,6 @@ export function synthesizeHabitatForBudget(
     });
   }
 
-  const minimumFeasibleBudgetM = Number(
-    (sortedByCost[0]?.costBreakdown.totalProgramCostM ?? targetBudgetM).toFixed(1)
-  );
-  const feasibleWithinBudget = pool.some((d) => d.withinBudget);
-
   // Actionable engineering trade-off explanations
   const tradeoffNotes: string[] = [];
   const recMat = recommended.mission.materials;
@@ -651,14 +679,13 @@ export function synthesizeHabitatForBudget(
   tradeoffNotes.push(
     `Life-support model (${recommended.eclssMode === 'regenerative' ? 'Regenerative ECLSS' : 'Open-Loop Table 1 Baseline'}): carries ${recommended.report.resources.carriedConsumablesMassKg.toFixed(0)} kg consumables and supports full ${recommended.report.resources.modeledSupportedDays}d endurance.`
   );
-  if (!feasibleWithinBudget) {
-    const gap = Number((minimumFeasibleBudgetM - targetBudgetM).toFixed(1));
+  if (!feasibleWithinBudget && minimumFeasibleBudgetM !== null) {
     const currentPerKg = getLaunchCostPerKg(gravity, {
       hullMaterial: 'al_li_2195',
       interiorMaterial: 'al_isogrid',
       shieldingMaterial: 'hdpe_polyethylene',
       launchProvider,
-      customLaunchCostPerKgUsd: rawReq.customLaunchCostPerKgUsd,
+      customLaunchCostPerKgUsd,
     });
     const superHeavyPerKg = LAUNCH_PROVIDERS.super_heavy_reusable.costPerKgByGravity[gravity];
     const leverMsg =
@@ -668,7 +695,7 @@ export function synthesizeHabitatForBudget(
           ? ' Consider ISRU Sintered Regolith + Regolith Berm, shorter duration, or fewer crew to reduce Earth-launched mass.'
           : ' Consider Kevlar/Vectran inflatable softgoods or shorter open-loop mission duration.';
     tradeoffNotes.push(
-      `Target $${targetBudgetM}M is $${gap}M below the lowest modeled feasible habitat ($${minimumFeasibleBudgetM}M) without sacrificing required crew NHV or consumables.${leverMsg}`
+      `Target $${targetBudgetM}M is below the minimum modeled budget of $${minimumFeasibleBudgetM}M.${leverMsg}`
     );
   }
 

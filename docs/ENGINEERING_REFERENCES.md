@@ -9,9 +9,9 @@
    - **`[V2 6.2]` Atmosphere & Inter-Module Ventilation (CO₂ / IMV)**: Models IMV duct distance (`<= 8.0m`) and unobstructed doorway frontage from `ECLSS` bays to occupied `Crew Quarters` to flag dead-end stagnant CO₂ pockets.
    - **`[V2 7.4]` Bio-Isolation & Cross-Contamination**: Enforces `>= 3.0m` separation between waste/hygiene (`UWMS`) bays and food-prep (`Galley`) or clinical (`Medical`) zones.
    - **`[V2 8.2]` Net Habitable Volume (NHV)**: Scales required NHV per crewmember from `15.0 m³/crew` (<=30d) linearly up to `25.0 m³/crew` (>=180d) after deducting hull wall thickness, structural decks, dead volume, and equipment rack displacement (`hullMath.ts`, `ruleEngine.ts`).
-   - **Table `8.7-1` Illuminance**: Enforces `>= 108 lux` general translation/stowage lighting plus `>= 1.25m` circadian buffer between bright task bays (`Galley` 350 lx / `Medical` 500 lx) and `Crew Quarters`.
+   - **Table `8.7-1` Illuminance**: Enforces `>= 108 lux` general translation/storage lighting plus `>= 1.25m` circadian buffer between bright task bays (`Galley` 350 lx / `Medical` 500 lx) and `Crew Quarters`.
    - **`[V2 8011]` Microgravity Local-Vertical Alignment**: Flags `>= 45 deg` orientation mismatches between adjacent workstations in `0g` (Skylab / ISS heritage).
-   - **`[V2 6095]` Radiation Protection & SPE Refuge**: Evaluates Solar Particle Event storm shelter capacity (`>= 1.5 m³/crew`), worst-case A* transit time, and parasitic TransHab hydrogen-rich (`H2O` Stowage / ECLSS) areal shielding bonus (`+g/cm²`).
+   - **`[V2 6095]` Radiation Protection & SPE Refuge**: Evaluates Solar Particle Event storm shelter capacity (`>= 1.5 m³/crew`), worst-case A* transit time, and parasitic TransHab hydrogen-rich (`H2O` Storage / ECLSS) areal shielding bonus (`+g/cm²`).
 
 2. **NASA Human Integration Design Handbook (HIDH, NASA/SP-2010-3407)**
    - Acoustic Noise Control Plans, compartment zoning separation, privacy considerations for long-duration missions (`>= 180d`), and multi-level translation corridors.

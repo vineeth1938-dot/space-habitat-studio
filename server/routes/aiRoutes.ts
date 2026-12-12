@@ -260,12 +260,14 @@ const RawLlmActionSchema = z.object({
       'exercise',
       'eclss',
       'medical',
+      'work',
       'airlock',
       'storm_shelter',
+      'storage',
       'stowage',
     ])
     .nullish()
-    .transform((v) => v ?? undefined),
+    .transform((v) => v === 'stowage' ? 'storage' : v ?? undefined),
   violationId: z.string().nullish().transform((v) => v ?? undefined),
   reason: z.string().min(1).max(320),
 });
@@ -370,10 +372,12 @@ const LlmNlGenerateOutputSchema = z.object({
             'exercise',
             'eclss',
             'medical',
+            'work',
             'airlock',
             'storm_shelter',
+            'storage',
             'stowage',
-          ])
+          ]).transform((v) => v === 'stowage' ? 'storage' : v)
         )
         .max(6)
         .nullish()
@@ -438,9 +442,10 @@ const ACTION_OBJECT_SCHEMA = {
         'exercise',
         'eclss',
         'medical',
+        'work',
         'airlock',
         'storm_shelter',
-        'stowage',
+        'storage',
       ],
     },
     violationId: { type: 'string' },
@@ -626,7 +631,7 @@ export function createAiRouter(adaptionClient: AdaptionClient) {
         zodSchema: LlmSafetyOutputSchema,
         systemPrompt: SYSTEM_BASE_PROMPT,
         userPrompt: JSON.stringify({
-          task: 'Identify deeper human-factors, privacy, circulation bottlenecks, multi-deck connectivity, and stowage accessibility issues NOT already covered by verifiedViolations.',
+          task: 'Identify deeper human-factors, privacy, circulation bottlenecks, multi-deck connectivity, and storage accessibility issues NOT already covered by verifiedViolations.',
           habitatContext: ctx,
         }),
         jsonSchema: {

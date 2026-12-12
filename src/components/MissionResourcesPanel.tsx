@@ -1,13 +1,11 @@
 import React, { useState } from 'react';
 import {
-  AlertTriangle,
+  ArrowLeft,
   BookOpen,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ExternalLink,
   Plus,
-  RotateCcw,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -103,7 +101,7 @@ const NumField: React.FC<NumFieldProps> = ({
   </div>
 );
 
-export const MissionResourcesPanel: React.FC = () => {
+export const MissionResourcesPanel: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const {
     mission,
     report,
@@ -114,7 +112,7 @@ export const MissionResourcesPanel: React.FC = () => {
     removeResupplyEvent,
   } = useHabitatStore();
 
-  const [sectionOpen, setSectionOpen] = useState<'rates' | 'inventory' | 'equipment' | 'resupply' | 'sources'>('rates');
+  const [sectionOpen, setSectionOpen] = useState<'rates' | 'inventory' | 'equipment' | 'resupply' | 'sources' | null>(null);
   const [resupplyDay, setResupplyDay] = useState(15);
   const [resupplyLabel, setResupplyLabel] = useState('Cargo Resupply');
   const [resupplyO2, setResupplyO2] = useState(50);
@@ -129,9 +127,21 @@ export const MissionResourcesPanel: React.FC = () => {
     updateResources(patch);
   };
 
+  const backButton = (
+    <button
+      type="button"
+      onClick={onBack}
+      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-white px-2 py-1.5 font-semibold hover:bg-sky-50 focus-visible:outline-sky-600"
+    >
+      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+      Back
+    </button>
+  );
+
   if (!cfg || !cfg.configured) {
     return (
       <div className="p-3 space-y-3 text-xs">
+        {backButton}
         <div className={`p-2.5 rounded-lg border ${style.bg} ${style.border} space-y-1.5`}>
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
@@ -141,27 +151,27 @@ export const MissionResourcesPanel: React.FC = () => {
               Not Assessed
             </span>
           </div>
-          <p className="text-[11px] text-slate-700 leading-snug">
-            A high modeled design score evaluates layout geometry only—it does not establish crew
-            life-support endurance. An <strong>ECLSS &amp; Water</strong> room never grants
-            unlimited O₂, CO₂ scrubbing, or water recycling.
-          </p>
-          <p className="text-[10px] text-slate-600 font-mono-telemetry">
-            Current mass uses legacy estimate (4.2 kg/CM-d). Configure explicit resources below to
-            replace it without double-counting.
-          </p>
+          <p className="text-xs text-slate-700">Configure inventories and equipment to assess life support separately from the layout score.</p>
+          <dl className="grid grid-cols-2 gap-1 text-[11px] text-slate-600">
+            <dt>Oxygen</dt><dd>Not assessed</dd>
+            <dt>Water</dt><dd>Not assessed</dd>
+            <dt>Food</dt><dd>Not assessed</dd>
+            <dt>CO₂ removal</dt><dd>Not assessed</dd>
+            <dt>Supported duration</dt><dd>Not assessed</dd>
+            <dt>Reserves</dt><dd>Not assessed</dd>
+          </dl>
         </div>
 
         <div className="space-y-1.5">
           <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-            Initialize Resource Model ({mission.crewSize} crew × {mission.durationDays}d)
+            Example resource presets ({mission.crewSize} crew × {mission.durationDays}d)
           </div>
           <button
             type="button"
             onClick={() => initResourcesPreset('open_loop_table1')}
             className="w-full py-2 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold text-left transition-colors cursor-pointer"
           >
-            <div>Load NTRS Table 1 Open-Loop Baseline</div>
+            <div>Load open-loop example</div>
             <div className="text-[10px] font-normal text-sky-100">
               0.84 O₂ • 0.62 Food • 3.52 H₂O • 1.00 CO₂ kg/CM-d
             </div>
@@ -171,7 +181,7 @@ export const MissionResourcesPanel: React.FC = () => {
             onClick={() => initResourcesPreset('regenerative_study')}
             className="w-full py-2 px-2.5 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-[11px] font-semibold text-left transition-colors cursor-pointer"
           >
-            <div>Load Regenerative ECLSS Study</div>
+            <div>Load regenerative example</div>
             <div className="text-[10px] font-normal text-[var(--text-secondary)]">
               Explicit O₂ electrolysis, CO₂ removal &amp; H₂O recovery caps
             </div>
@@ -195,95 +205,106 @@ export const MissionResourcesPanel: React.FC = () => {
 
   return (
     <div className="divide-y divide-[var(--border-subtle)] text-xs">
+      <div className="p-2.5">{backButton}</div>
       {/* Status Summary */}
       <div className="p-2.5 space-y-2">
         <div className={`p-2 rounded-lg border ${style.bg} ${style.border} space-y-1`}>
           <div className="flex items-center justify-between gap-1">
             <span className={`text-[11px] font-semibold ${style.text}`}>{style.label}</span>
             <span className="font-mono-telemetry text-[11px] font-semibold text-[var(--text-primary)]">
-              {resReport.modeledSupportedDays}d / {resReport.missionDays}d
+              {resReport.assessed ? `${resReport.modeledSupportedDays} of ${resReport.missionDays} days` : 'Not assessed'}
             </span>
           </div>
           <div className="text-[10px] text-[var(--text-secondary)] flex items-center justify-between">
             <span>Limiting: {resReport.limitingSubsystem}</span>
             <span className="font-mono-telemetry">
-              Reserves: {resReport.reservesMet ? 'Met' : 'Short'}
+              Reserves: {resReport.assessed ? (resReport.reservesMet ? 'Met' : 'Short') : 'Not assessed'}
             </span>
-          </div>
-          <div className="text-[10px] text-[var(--text-secondary)] flex items-center justify-between font-mono-telemetry">
-            <span>Carried Mass: {resReport.carriedConsumablesMassKg.toFixed(1)} kg</span>
-            <span>Power: {resReport.powerDemandKw.toFixed(2)}/{resReport.availableEclssPowerKw.toFixed(2)} kW</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => initResourcesPreset('open_loop_table1')}
-            className="flex-1 py-1 px-1.5 rounded border border-[var(--border-subtle)] bg-white hover:bg-[var(--surface-hover)] text-[10px] font-medium cursor-pointer"
-          >
-            Open-Loop
-          </button>
-          <button
-            type="button"
-            onClick={() => initResourcesPreset('regenerative_study')}
-            className="flex-1 py-1 px-1.5 rounded border border-[var(--border-subtle)] bg-white hover:bg-[var(--surface-hover)] text-[10px] font-medium cursor-pointer"
-          >
-            Regen Study
-          </button>
-          <button
-            type="button"
-            onClick={clearResourcesConfig}
-            title="Clear assessment (revert to unassessed)"
-            className="p-1 rounded border border-[var(--border-subtle)] bg-white hover:text-rose-700 text-[var(--text-muted)] cursor-pointer"
-          >
-            <RotateCcw className="w-3 h-3" />
-          </button>
-        </div>
+        <dl className="divide-y divide-slate-100 rounded-md border border-slate-200 px-2" aria-label="Resource summary">
+          {subsystemList.map((resource, index) => (
+            <div key={resource.subsystem} className="flex items-baseline justify-between gap-2 py-1.5">
+              <dt>{['Oxygen', 'Water', 'Food', 'CO₂ removal'][index]}</dt>
+              <dd className={resource.supportedDays < resReport.missionDays ? 'font-semibold text-rose-800' : 'text-slate-700'}>
+                {resReport.assessed ? `${resource.supportedDays} / ${resReport.missionDays} days` : 'Not assessed'}
+              </dd>
+            </div>
+          ))}
+        </dl>
+
+        <details className="rounded-md border border-slate-200 p-2">
+          <summary className="cursor-pointer font-semibold">Example presets and reset</summary>
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <button type="button" onClick={() => initResourcesPreset('open_loop_table1')} className="rounded border border-slate-200 bg-white px-2 py-1">Open-loop example</button>
+            <button type="button" onClick={() => initResourcesPreset('regenerative_study')} className="rounded border border-slate-200 bg-white px-2 py-1">Regenerative example</button>
+            <button type="button" onClick={clearResourcesConfig} className="rounded border border-slate-200 bg-white px-2 py-1">Clear assessment</button>
+          </div>
+        </details>
       </div>
 
       {/* Subsystem Demand / Capacity / Ending Inventory Matrix */}
-      <div className="p-2.5 space-y-1.5">
-        <div className="text-[11px] font-semibold text-[var(--text-primary)]">
-          Endurance &amp; Throughput Balance
-        </div>
-        <div className="space-y-1">
+      <details className="space-y-2 p-2.5">
+        <summary className="cursor-pointer font-semibold">Endurance and throughput details</summary>
+        <p className="text-slate-600">Carried mass {resReport.carriedConsumablesMassKg.toFixed(1)} kg · Power {resReport.powerDemandKw.toFixed(2)} / {resReport.availableEclssPowerKw.toFixed(2)} kW</p>
+        <div className="space-y-2">
           {subsystemList.map((s) => {
-            const ok = s.shortfallKg <= 0.001 && s.capacityDeficitKgPerDay <= 0.001 && s.reserveMet;
+            const isCo2 = s.subsystem === 'co2_removal';
+            const deficit = s.shortfallKg > 0.001 || (isCo2 && s.capacityDeficitKgPerDay > 0.001) ||
+              s.supportedDays < mission.durationDays;
+            const tone = deficit ? 'red' : s.reserveMet ? 'green' : 'amber';
+            const colors = {
+              red: { badge: 'bg-rose-100 text-rose-900', bar: 'bg-rose-500', status: 'Shortfall' },
+              amber: { badge: 'bg-amber-100 text-amber-950', bar: 'bg-amber-500', status: 'Reserve below target' },
+              green: { badge: 'bg-emerald-100 text-emerald-900', bar: 'bg-emerald-500', status: 'On target' },
+            }[tone];
+            const missionNeedKg = s.missionTotalDemandKg +
+              (s.subsystem === 'potable_water' ? resReport.o2WaterFeedTotalKg : 0);
+            const metrics = [
+              ['Daily Demand', `${s.dailyGrossDemandKg.toFixed(2)} kg/d`],
+              ['Total Mission Need', `${missionNeedKg.toFixed(1)} kg`],
+              isCo2
+                ? ['Capacity', `${s.effectiveCapacityKgPerDay.toFixed(2)} kg/d`]
+                : ['End Reserve', `${s.endingInventoryKg.toFixed(1)} kg`],
+            ];
+            const coverage = isCo2 && s.dailyGrossDemandKg > 0
+              ? s.effectiveCapacityKgPerDay / s.dailyGrossDemandKg
+              : s.supportedDays / mission.durationDays;
+            const percent = Math.max(0, Math.min(100, Math.round(100 * coverage)));
             return (
-              <div
-                key={s.subsystem}
-                className="p-1.5 rounded border border-[var(--border-subtle)] bg-white space-y-0.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-[var(--text-primary)] flex items-center gap-1">
-                    {ok ? (
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-                    )}
-                    {s.label}
-                  </span>
-                  <span className="text-[10px] font-mono-telemetry text-[var(--text-secondary)]">
-                    {s.supportedDays}d
-                  </span>
+              <article key={s.subsystem} className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xs">
+                <h3 className="text-xs font-semibold text-slate-900">
+                  {s.subsystem === 'oxygen' ? 'Oxygen (O₂)' : isCo2 ? 'CO₂ Removal' : s.label}
+                </h3>
+                <div className={`inline-flex flex-wrap items-center gap-x-1.5 rounded px-1.5 py-1 text-[10px] font-semibold ${colors.badge}`}>
+                  <span>Endurance {s.supportedDays}d / {mission.durationDays}d target</span>
+                  <span>· {colors.status}</span>
                 </div>
-                <div className="grid grid-cols-3 gap-1 text-[9.5px] font-mono-telemetry text-[var(--text-muted)]">
-                  <span>Dem {s.dailyGrossDemandKg.toFixed(1)}/d</span>
-                  <span>Tot {s.missionTotalDemandKg.toFixed(1)}kg</span>
-                  <span>
-                    {s.subsystem === 'co2_removal'
-                      ? `Cap ${s.effectiveCapacityKgPerDay.toFixed(1)}/d`
-                      : `End ${s.endingInventoryKg.toFixed(1)}kg`}
-                  </span>
+                <div
+                  role="progressbar"
+                  aria-label={`${s.label} ${isCo2 ? 'throughput' : 'mission endurance'}`}
+                  aria-valuenow={percent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-1.5 overflow-hidden rounded-full bg-slate-100"
+                >
+                  <div className={`h-full rounded-full ${colors.bar}`} style={{ width: `${percent}%` }} />
                 </div>
+                <dl className="grid grid-cols-3 gap-1">
+                  {metrics.map(([label, value]) => (
+                    <div key={label} className="min-w-0 rounded-md bg-slate-50 px-1 py-1 text-center">
+                      <dt className="text-[9px] leading-tight text-slate-600">{label}</dt>
+                      <dd className="mt-1 break-words font-mono-telemetry text-[10px] font-semibold text-slate-900">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
                 {s.shortfallKg > 0 && (
-                  <div className="text-[10px] font-mono-telemetry text-rose-700">
-                    Shortfall: {s.shortfallKg.toFixed(1)} kg
-                    {s.depletionDay ? ` (depletes Day ${s.depletionDay})` : ''}
-                  </div>
+                  <p className="text-[10px] text-rose-800">
+                    {s.shortfallKg.toFixed(1)} kg shortfall{s.depletionDay ? ` · Day ${s.depletionDay}` : ''}
+                  </p>
                 )}
-              </div>
+              </article>
             );
           })}
         </div>
@@ -293,17 +314,18 @@ export const MissionResourcesPanel: React.FC = () => {
             <div>Wastewater recovered: {resReport.recoveredWaterTotalKg.toFixed(1)} kg</div>
           </div>
         )}
-      </div>
+      </details>
 
       {/* Collapsible Input Sections */}
       {/* 1. Study Assumptions */}
       <div>
         <button
           type="button"
-          onClick={() => setSectionOpen(sectionOpen === 'rates' ? 'inventory' : 'rates')}
+          onClick={() => setSectionOpen(sectionOpen === 'rates' ? null : 'rates')}
+          aria-expanded={sectionOpen === 'rates'}
           className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
         >
-          <span>1. Crew Rates (Editable Study Baselines)</span>
+          <span>Crew demand rates</span>
           {sectionOpen === 'rates' ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </button>
         {sectionOpen === 'rates' && (
@@ -380,10 +402,11 @@ export const MissionResourcesPanel: React.FC = () => {
       <div>
         <button
           type="button"
-          onClick={() => setSectionOpen(sectionOpen === 'inventory' ? 'equipment' : 'inventory')}
+          onClick={() => setSectionOpen(sectionOpen === 'inventory' ? null : 'inventory')}
+          aria-expanded={sectionOpen === 'inventory'}
           className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
         >
-          <span>2. Stored Inventories &amp; Reserves</span>
+          <span>Inventory and reserves</span>
           {sectionOpen === 'inventory' ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </button>
         {sectionOpen === 'inventory' && (
@@ -438,12 +461,13 @@ export const MissionResourcesPanel: React.FC = () => {
       <div>
         <button
           type="button"
-          onClick={() => setSectionOpen(sectionOpen === 'equipment' ? 'resupply' : 'equipment')}
+          onClick={() => setSectionOpen(sectionOpen === 'equipment' ? null : 'equipment')}
+          aria-expanded={sectionOpen === 'equipment'}
           className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
         >
           <span className="flex items-center gap-1">
             <Zap className="w-3 h-3 text-amber-600" />
-            3. ECLSS Capacities &amp; Power
+            ECLSS capacities, recycling &amp; power
           </span>
           {sectionOpen === 'equipment' ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </button>
@@ -535,10 +559,11 @@ export const MissionResourcesPanel: React.FC = () => {
       <div>
         <button
           type="button"
-          onClick={() => setSectionOpen(sectionOpen === 'resupply' ? 'sources' : 'resupply')}
+          onClick={() => setSectionOpen(sectionOpen === 'resupply' ? null : 'resupply')}
+          aria-expanded={sectionOpen === 'resupply'}
           className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
         >
-          <span>4. Scheduled Resupply ({cfg.resupplyEvents.length})</span>
+          <span>Scheduled resupply ({cfg.resupplyEvents.length})</span>
           {sectionOpen === 'resupply' ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </button>
         {sectionOpen === 'resupply' && (
@@ -664,7 +689,8 @@ export const MissionResourcesPanel: React.FC = () => {
       <div>
         <button
           type="button"
-          onClick={() => setSectionOpen(sectionOpen === 'sources' ? 'rates' : 'sources')}
+          onClick={() => setSectionOpen(sectionOpen === 'sources' ? null : 'sources')}
+          aria-expanded={sectionOpen === 'sources'}
           className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
         >
           <span className="flex items-center gap-1">

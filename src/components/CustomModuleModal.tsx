@@ -1,3 +1,4 @@
+import { StudioModal } from './StudioModal';
 import React, { useState } from 'react';
 import { Droplets, Plus, Sparkles, Sun, Volume2, X } from 'lucide-react';
 import { formatDeckLabel, useHabitatStore } from '../store/habitatStore';
@@ -47,13 +48,7 @@ export const CustomModuleModal: React.FC = () => {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Custom Mission Module Builder"
-      className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-xs flex items-center justify-center p-4 select-none"
-      onClick={() => setCustomModalOpen(false)}
-    >
+    <StudioModal label="Custom Mission Module Builder" onDismiss={() => setCustomModalOpen(false)}>
       <div
         className="w-full max-w-md rounded-2xl bg-white border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -271,6 +266,6 @@ export const CustomModuleModal: React.FC = () => {
           </div>
         </form>
       </div>
-    </div>
+    </StudioModal>
   );
 };

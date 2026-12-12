@@ -57,7 +57,7 @@ Respond strictly with valid JSON (no markdown fences) matching:
     {"type":"move_zone_deck","zoneId":"string","targetDeck":0,"x":0,"y":0,"reason":"string"} |
     {"type":"rotate_zone","zoneId":"string","rotation":0|90|180|270,"reason":"string"} |
     {"type":"apply_rule_fix","violationId":"id from activeViolations","reason":"string"} |
-    {"type":"add_zone","zoneType":"storm_shelter|exercise|medical|hygiene|galley|crew_quarters|eclss|airlock|stowage","deck":0,"reason":"string"}
+    {"type":"add_zone","zoneType":"storm_shelter|exercise|medical|hygiene|galley|crew_quarters|eclss|airlock|storage","deck":0,"reason":"string"}
   ],
   "references": ["NASA-STD-3001 ..."]
 }
@@ -89,7 +89,7 @@ Respond strictly with valid JSON (no markdown fences) matching:
     {"type":"move_zone_deck","zoneId":"exact zoneId","targetDeck":0,"x":0,"y":0,"reason":"string"} |
     {"type":"rotate_zone","zoneId":"exact zoneId","rotation":0|90|180|270,"reason":"string"} |
     {"type":"resize_zone","zoneId":"exact zoneId","width":2,"height":2,"reason":"string"} |
-    {"type":"add_zone","zoneType":"storm_shelter|exercise|medical|hygiene|galley|crew_quarters|eclss|airlock|stowage","deck":0,"reason":"string"} |
+    {"type":"add_zone","zoneType":"storm_shelter|exercise|medical|hygiene|galley|crew_quarters|eclss|airlock|storage","deck":0,"reason":"string"} |
     {"type":"apply_rule_fix","violationId":"exact id from activeViolations","reason":"string"}
   ]
 }

@@ -72,7 +72,7 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
     }
     if (z.type === 'crew_quarters') sleepZones.push(z);
     if (z.type === 'storm_shelter') shelterZones.push(z);
-    if (z.type === 'stowage' || z.type === 'eclss') massZones.push(z);
+    if (z.type === 'storage' || z.type === 'eclss') massZones.push(z);
     if (z.type === 'eclss') eclssZones.push(z);
 
     // Keep vertical inter-deck transfer hatch unobstructed across Decks 1..3
@@ -106,7 +106,7 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
       energy += distToEnd * 14;
     }
 
-    // Axial zoning: Quiet Crew Quarters on port end -> Stowage/Shelter/ECLSS mid -> Galley/Med -> Exercise/Hygiene starboard
+    // Axial zoning: Quiet Crew Quarters on port end -> Storage/Shelter/ECLSS mid -> Galley/Med -> Exercise/Hygiene starboard
     const normX = (z.x + z.width / 2) / Math.max(1, width);
     if (z.type === 'crew_quarters') {
       energy += normX * 24;
@@ -176,9 +176,9 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
     }
   }
 
-  // TransHab Water-Wall attraction: encourage Stowage adjacent (<=1.0m) to Sleep or Storm Shelter
+  // TransHab Water-Wall attraction: encourage Storage adjacent (<=1.0m) to Sleep or Storm Shelter
   const refugeZones = [...shelterZones, ...sleepZones];
-  for (const sto of zones.filter((z) => z.type === 'stowage')) {
+  for (const sto of zones.filter((z) => z.type === 'storage')) {
     const sameDeckRefuge = refugeZones.filter((r) => r.deck === sto.deck);
     if (sameDeckRefuge.length > 0) {
       const minD = Math.min(...sameDeckRefuge.map((r) => getEdgeDistance2D(sto, r)));
@@ -237,7 +237,7 @@ export function buildStructuredCandidate(
   const xOrder: Record<string, number> = {
     airlock: 0,
     crew_quarters: 1,
-    stowage: 2,
+    storage: 2,
     storm_shelter: 3,
     eclss: 4,
     medical: 5,

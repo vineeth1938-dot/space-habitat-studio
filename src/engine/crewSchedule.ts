@@ -94,7 +94,7 @@ const PHASES: PhaseAssignment[] = [
     slots: [
       { preferredTypes: ['galley', 'medical'], activity: 'Breakfast Briefing' },
       { preferredTypes: ['galley', 'medical'], activity: 'Breakfast Briefing' },
-      { preferredTypes: ['galley', 'stowage'], activity: 'Ration Prep' },
+      { preferredTypes: ['galley', 'storage'], activity: 'Ration Prep' },
       { preferredTypes: ['galley', 'crew_quarters'], activity: 'DPC Tag-Up' },
     ],
   },
@@ -105,8 +105,8 @@ const PHASES: PhaseAssignment[] = [
     slots: [
       { preferredTypes: ['medical', 'custom'], activity: 'Glovebox Payload' },
       { preferredTypes: ['exercise', 'medical'], activity: 'ARED Resistive Set' },
-      { preferredTypes: ['eclss', 'stowage'], activity: 'IMV Filter Check' },
-      { preferredTypes: ['medical', 'custom', 'stowage'], activity: 'Bio-Lab Assay' },
+      { preferredTypes: ['eclss', 'storage'], activity: 'IMV Filter Check' },
+      { preferredTypes: ['work', 'medical', 'custom', 'storage'], activity: 'Bio-Lab Assay' },
     ],
   },
   {
@@ -116,7 +116,7 @@ const PHASES: PhaseAssignment[] = [
     slots: [
       { preferredTypes: ['galley'], activity: 'Midday Meal' },
       { preferredTypes: ['galley'], activity: 'Midday Meal' },
-      { preferredTypes: ['galley', 'stowage'], activity: 'Pantry Inventory' },
+      { preferredTypes: ['galley', 'storage'], activity: 'Pantry Inventory' },
       { preferredTypes: ['hygiene', 'galley'], activity: 'Hygiene Break' },
     ],
   },
@@ -125,10 +125,10 @@ const PHASES: PhaseAssignment[] = [
     endHour: 18.5,
     phaseLabel: '15:00 EVA Prep & ARED Block 2',
     slots: [
-      { preferredTypes: ['airlock', 'stowage'], activity: 'Suitport Checkout' },
+      { preferredTypes: ['airlock', 'storage'], activity: 'Suitport Checkout' },
       { preferredTypes: ['medical', 'custom'], activity: 'Telemetry Ops' },
       { preferredTypes: ['exercise'], activity: 'T2 Treadmill Run' },
-      { preferredTypes: ['stowage', 'storm_shelter'], activity: 'CTB Water Transfer' },
+      { preferredTypes: ['storage', 'storm_shelter'], activity: 'CTB Water Transfer' },
     ],
   },
   {

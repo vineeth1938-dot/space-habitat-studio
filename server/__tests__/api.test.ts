@@ -523,7 +523,7 @@ describe('Backend AI Proxy, Adaption Client & Security Controls', () => {
                         },
                         {
                           title: 'Circulation Advisory',
-                          description: 'Aisle narrows near stowage.',
+                          description: 'Aisle narrows near storage.',
                           severity: 'Warning',
                           affectedZoneIds: ['ex-1'],
                           recommendedSolution: 'Keep 0.90m clear path.',

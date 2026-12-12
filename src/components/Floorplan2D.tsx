@@ -40,7 +40,7 @@ import {
   resolveActiveWalkRoute,
   useHabitatStore,
 } from '../store/habitatStore';
-import { CrewScheduleBar, CrewScheduleToggleButton } from './CrewScheduleBar';
+import { CrewScheduleBar } from './CrewScheduleBar';
 import type { CrewEyePoseEvent } from './Viewport3D';
 
 interface Floorplan2DProps {
@@ -145,7 +145,8 @@ const PASTEL_PALETTE: Record<
     border: '#0369A1',
     accent: '#075985',
   },
-  stowage: {
+  work: { fill: '#e0e7ff', selectedFill: '#c7d2fe', border: '#6366f1', accent: '#4338ca' },
+  storage: {
     fill: '#E8EEF5',
     selectedFill: '#DAE4F0',
     border: '#64748B',
@@ -181,8 +182,10 @@ function formatCadModuleLabel(z: ZoneNode, wPx: number, shortLabel: string): str
       return wPx < 92 ? 'ECLSS' : 'ECLSS & Water';
     case 'medical':
       return wPx < 96 ? 'Med Lab' : 'Medical & Lab';
-    case 'stowage':
-      return wPx < 92 ? 'Stowage' : 'Stowage & H₂O';
+    case 'work':
+      return wPx < 92 ? 'Work' : 'Workstation';
+    case 'storage':
+      return wPx < 92 ? 'Storage' : 'Storage & H₂O';
     case 'galley':
       return wPx < 105 ? 'Galley / Mess' : 'Galley & Wardroom';
     case 'exercise':
@@ -481,7 +484,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         const st = useHabitatStore.getState();
         const target = st.zones.find((z) => z.id === active.zoneId);
         if (!target || target.locked) return;
-        const cat = ZONE_CATALOG[target.type] ?? ZONE_CATALOG.stowage;
+        const cat = ZONE_CATALOG[target.type] ?? ZONE_CATALOG.storage;
         const nw = Math.max(cat.minWidth, snapToGrid(active.origW + dw));
         const nh = Math.max(cat.minHeight, snapToGrid(active.origH + dh));
         const clamped = clampZoneToHull(
@@ -1173,7 +1176,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         {hull.decks > 1 && !compact && otherDeckZones.length > 0 && (
           <g pointerEvents="none">
             {otherDeckZones.map((oz) => {
-              const oCat = ZONE_CATALOG[oz.type] ?? ZONE_CATALOG.stowage;
+              const oCat = ZONE_CATALOG[oz.type] ?? ZONE_CATALOG.storage;
               const ox = toPx(oz.x);
               const oy = toPx(oz.y);
               const ow = oz.width * PX_PER_M;
@@ -1266,7 +1269,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         {/* Placed Habitat Zones (Active Deck at 100% Full Opacity) */}
         {deckZones.map((z) => {
           const cat = getZoneEffectiveCatalog(z);
-          const basePastel = PASTEL_PALETTE[z.type] ?? PASTEL_PALETTE.stowage;
+          const basePastel = PASTEL_PALETTE[z.type] ?? PASTEL_PALETTE.storage;
           const pastel =
             z.type === 'custom' && z.customSpec?.color
               ? {
@@ -2483,16 +2486,8 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         </div>
       )}
 
-      {/* Left-Aligned Bottom Stack: Crew Schedule Drawer, Reset A/B Chip, Zoom + Overlays (strictly clears Live 3D Corner PiP) */}
       {!compact && !readonly && (
-        <div
-          className={`absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100%-1.5rem)] ${
-            store.viewportMode === '2d'
-              ? 'sm:max-w-[calc(100%-268px)] xl:max-w-[calc(100%-312px)]'
-              : ''
-          }`}
-        >
-          {/* 24-Hour Crew Day-in-the-Life Scrubber Drawer */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2">
           <CrewScheduleBar frame={scheduleFrame} />
 
           {/* Floating "Reset A/B • Default Egress" Chip when Custom Walkthrough Points are Active */}
@@ -2562,9 +2557,6 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
                 </button>
               </div>
 
-              <div className="frosted-pill rounded-full px-1 py-1 flex items-center">
-                <CrewScheduleToggleButton hasConflict={scheduleFrame.conflicts.length > 0} />
-              </div>
             </div>
 
             <div className="frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5 sm:gap-1">

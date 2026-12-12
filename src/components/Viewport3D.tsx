@@ -1885,7 +1885,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const ped = new THREE.Mesh(pedGeo, brushedMetalMat);
         ped.position.set(0, 0.4, 0);
         bayGroup.add(ped);
-      } else if (z.type === 'stowage' || z.type === 'eclss') {
+      } else if (z.type === 'work') {
+        const desk = new THREE.Mesh(
+          new THREE.BoxGeometry(z.width * 0.7, 0.07, z.height * 0.36),
+          brushedMetalMat
+        );
+        desk.position.set(0, 0.78, backZ * 0.45);
+        bayGroup.add(desk);
+
+        const consoleScreen = new THREE.Mesh(
+          new THREE.BoxGeometry(z.width * 0.42, 0.32, 0.04),
+          new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.55 })
+        );
+        consoleScreen.position.set(0, 1.02, backZ * 0.63);
+        bayGroup.add(consoleScreen);
+      } else if (z.type === 'storage' || z.type === 'eclss') {
         // Stacked white CTB cargo / water-wall transfer bags on ISPR rack shelves
         const bagMat = new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.65 });
         for (let row = 0; row < 2; row++) {
@@ -2118,10 +2132,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const score = report.score;
   const readinessBadge =
     score >= 85
-      ? { text: `${score}/100 Modeled Score`, cls: 'bg-emerald-500/15 text-emerald-900 border-emerald-500/30' }
+      ? { text: `${score}/100 Modeled layout score`, cls: 'bg-emerald-500/15 text-emerald-900 border-emerald-500/30' }
       : score >= 60
-        ? { text: `${score}/100 Marginal`, cls: 'bg-amber-500/15 text-amber-900 border-amber-500/30' }
-        : { text: `${score}/100 Hazardous`, cls: 'bg-rose-500/15 text-rose-900 border-rose-500/30' };
+        ? { text: `${score}/100 Modeled layout score`, cls: 'bg-amber-500/15 text-amber-900 border-amber-500/30' }
+        : { text: `${score}/100 Modeled layout score`, cls: 'bg-rose-500/15 text-rose-900 border-rose-500/30' };
 
   return (
     <div className="relative w-full h-full bg-[#DCE5F0] overflow-hidden select-none">
@@ -2175,7 +2189,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       {/* Full-Screen "3D Walk" Ultra-Minimal Frosted-Glass Pill HUD */}
       {fullScreenWalk && !pipMode && !readonly && (
         <>
-          {/* 1. Centered Top Pill: "Space Habitat Studio", "2D | 3D" toggle, "100/100 Flight Ready" */}
+          {/* 1. Centered Top Pill: "Space Habitat Studio", "2D | 3D" toggle, modeled layout score badge */}
           <div className="absolute top-3.5 left-1/2 -translate-x-1/2 z-20 frosted-pill rounded-full px-3 py-1.5 flex items-center gap-2.5 text-xs max-w-[94vw]">
             <span className="font-semibold text-slate-900 tracking-tight whitespace-nowrap hidden sm:inline">
               Space Habitat Studio

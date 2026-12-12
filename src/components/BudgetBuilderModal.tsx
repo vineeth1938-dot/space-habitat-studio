@@ -1,3 +1,4 @@
+import { StudioModal } from './StudioModal';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -47,7 +48,8 @@ const FOOTPRINT_CHOICES: Array<{ id: 'auto' | FootprintPresetId; label: string }
 export const BudgetBuilderModal: React.FC = () => {
   const { budgetModalOpen, setBudgetModalOpen, mission, applyBudgetDesign } = useHabitatStore();
 
-  const [targetBudgetM, setTargetBudgetM] = useState<number>(350);
+  const [targetBudgetM, setTargetBudgetM] = useState(350);
+  const [budgetInput, setBudgetInput] = useState('350');
   const [sliderDraftM, setSliderDraftM] = useState<number>(350);
   const [crewSize, setCrewSize] = useState<number>(mission.crewSize || 6);
   const [durationDays, setDurationDays] = useState<number>(mission.durationDays || 180);
@@ -62,18 +64,17 @@ export const BudgetBuilderModal: React.FC = () => {
   const [reserveDays, setReserveDays] = useState<number>(5);
   const [selectedAltIdx, setSelectedAltIdx] = useState<number>(0);
 
-  useEffect(() => {
-    setSliderDraftM(targetBudgetM);
-  }, [targetBudgetM]);
+  const enteredBudget = Number(budgetInput);
+  const validBudget = budgetInput !== '' && Number.isFinite(enteredBudget) && enteredBudget >= 0;
 
   useEffect(() => {
-    if (sliderDraftM === targetBudgetM) return;
+    if (!validBudget || sliderDraftM === targetBudgetM) return;
     const timer = window.setTimeout(() => {
       setTargetBudgetM(sliderDraftM);
       setSelectedAltIdx(0);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [sliderDraftM, targetBudgetM]);
+  }, [sliderDraftM, targetBudgetM, validBudget]);
 
   const commitSliderDraft = () => {
     if (sliderDraftM !== targetBudgetM) {
@@ -125,6 +126,7 @@ export const BudgetBuilderModal: React.FC = () => {
   const activeMaterials = activeAlt.mission.materials;
 
   const handleApply = () => {
+    if (!validBudget || !result.feasibleWithinBudget || !activeAlt.withinBudget || sliderDraftM !== targetBudgetM) return;
     applyBudgetDesign(
       activeAlt.mission,
       activeAlt.zones,
@@ -133,13 +135,7 @@ export const BudgetBuilderModal: React.FC = () => {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Budget & Materials Full-Habitat Synthesizer"
-      className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-      onClick={() => setBudgetModalOpen(false)}
-    >
+    <StudioModal label="Budget & Materials Full-Habitat Synthesizer" onDismiss={() => setBudgetModalOpen(false)}>
       <div
         className="w-full max-w-5xl max-h-[92vh] bg-white border border-[var(--border-subtle)] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
@@ -185,20 +181,19 @@ export const BudgetBuilderModal: React.FC = () => {
                   <input
                     id="budget-target-m"
                     type="number"
-                    min={5}
-                    max={50000}
-                    step={5}
-                    value={sliderDraftM}
+                    min={0}
+                    step="any"
+                    value={budgetInput}
+                    aria-invalid={!validBudget}
                     onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v)) {
-                        const clamped = Math.max(5, Math.min(50000, v));
-                        setSliderDraftM(clamped);
-                        setTargetBudgetM(clamped);
+                      const value = e.target.value;
+                      setBudgetInput(value);
+                      const amount = Number(value);
+                      if (value !== '' && Number.isFinite(amount) && amount >= 0) {
+                        setSliderDraftM(amount);
                       }
-                      setSelectedAltIdx(0);
                     }}
-                    className="w-20 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry font-bold text-sky-800"
+                    className="w-28 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry font-bold text-sky-800"
                   />
                   <span className="font-mono-telemetry text-[var(--text-muted)]">M</span>
                 </div>
@@ -210,7 +205,10 @@ export const BudgetBuilderModal: React.FC = () => {
                 max={2000}
                 step={25}
                 value={Math.min(2000, sliderDraftM)}
-                onChange={(e) => setSliderDraftM(Number(e.target.value))}
+                onChange={(e) => {
+                  setBudgetInput(e.target.value);
+                  setSliderDraftM(Number(e.target.value));
+                }}
                 onPointerUp={commitSliderDraft}
                 onMouseUp={commitSliderDraft}
                 onKeyUp={commitSliderDraft}
@@ -222,6 +220,7 @@ export const BudgetBuilderModal: React.FC = () => {
                     key={b}
                     type="button"
                     onClick={() => {
+                      setBudgetInput(String(b));
                       setSliderDraftM(b);
                       setTargetBudgetM(b);
                       setSelectedAltIdx(0);
@@ -485,6 +484,7 @@ export const BudgetBuilderModal: React.FC = () => {
             {/* Feasibility Status Banner */}
             <div
               data-testid="budget-feasibility-banner"
+              role="status"
               className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
                 result.feasibleWithinBudget
                   ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
@@ -501,10 +501,12 @@ export const BudgetBuilderModal: React.FC = () => {
                   <div className="font-bold text-xs">
                     {result.feasibleWithinBudget
                       ? `Complete Habitat Fits Budget ($${cost.totalProgramCostM}M ≤ $${targetBudgetM}M)`
-                      : `Target $${targetBudgetM}M Exceeded — Lowest Valid Option: $${result.minimumFeasibleBudgetM}M`}
+                      : result.minimumFeasibleBudgetM === null
+                        ? 'No viable habitat found for the selected mission and materials'
+                        : `Minimum viable budget $${result.minimumFeasibleBudgetM}M (target $${targetBudgetM}M)`}
                   </div>
                   <div className="text-[10.5px] opacity-90">
-                    Evaluated {result.candidatesEvaluatedCount} parametric material/shape/ECLSS combinations; required crew NHV and consumables preserved.
+                    Screened {result.candidatesEvaluatedCount} material, hull, and life-support combinations.
                   </div>
                 </div>
               </div>
@@ -530,7 +532,7 @@ export const BudgetBuilderModal: React.FC = () => {
                     {alt.badge}
                   </div>
                   <div className="text-[11px] font-mono-telemetry font-bold">
-                    ${alt.costBreakdown.totalProgramCostM}M • Score {alt.report.score}/100
+                    ${alt.costBreakdown.totalProgramCostM}M • Layout {alt.report.score}/100
                   </div>
                 </button>
               ))}
@@ -539,7 +541,7 @@ export const BudgetBuilderModal: React.FC = () => {
             {/* Selected Alternative Engineering Scorecard */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono-telemetry">
               <div className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/55">
-                <div className="text-[10px] text-[var(--text-muted)]">Modeled Score</div>
+                <div className="text-[10px] text-[var(--text-muted)]">Modeled layout score</div>
                 <div className="text-sm font-bold text-sky-800">{activeAlt.report.score} / 100</div>
                 <div className="text-[10px] text-[var(--text-secondary)]">
                   {activeAlt.zones.length} bays • {activeAlt.mission.hull.decks}D
@@ -562,6 +564,8 @@ export const BudgetBuilderModal: React.FC = () => {
                 </div>
                 <div className="text-[10px] text-[var(--text-secondary)]">
                   {activeAlt.eclssMode === 'regenerative' ? 'Regen ECLSS' : 'Open-Loop Table 1'}
+                  <div>{activeAlt.mission.resources?.storedDryFoodKg} kg dry food</div>
+                  <div>{activeAlt.mission.resources?.emergencyReserveDays} / {reserveDays} reserve days allocated</div>
                 </div>
               </div>
               <div className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/55">
@@ -654,7 +658,8 @@ export const BudgetBuilderModal: React.FC = () => {
             <button
               type="button"
               onClick={handleApply}
-              className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+              disabled={!validBudget || !result.feasibleWithinBudget || !activeAlt.withinBudget || sliderDraftM !== targetBudgetM}
+              className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check className="w-3.5 h-3.5" />
               <Sparkles className="w-3.5 h-3.5" />
@@ -663,6 +668,6 @@ export const BudgetBuilderModal: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
+    </StudioModal>
   );
 };
