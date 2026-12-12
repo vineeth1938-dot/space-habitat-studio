@@ -40,6 +40,18 @@ VITE_API_BASE_URL=https://your-api.example.com
 
 The client appends `/api/...`, so this should be the backend's base origin, not a URL already ending in `/api`. Rebuild the frontend after changing a Vite build-time variable. An HTTPS frontend requires a compatible HTTPS API endpoint.
 
+For GitHub Pages, set the repository **Actions variable** `VITE_API_BASE_URL` under Settings → Secrets and variables → Actions → Variables. The Pages workflow passes this public value to Vite during its build. A repository secret with a different name or a variable set only on the backend will not configure the frontend. After changing the variable, run the Pages deployment again.
+
+### Render service
+
+The AI backend is provisioned as `space-habitat-ai` at **https://space-habitat-ai.onrender.com**, using the free Node web-service plan in Singapore. Build command: `npm ci --include=dev`. Start command: `npm run server:start`. Set `HOST=0.0.0.0`; Render supplies `PORT`. The existing server-side Adaption key, stack/model settings and optional retrieval IDs belong only in Render's private environment settings.
+
+This service allows the Pages browser origin `https://vineeth1938-dot.github.io`. Automatic Render deployments are disabled; explicitly deploy a verified commit when backend code changes. `/api/health` checks the service, and `/api/ai/status` checks provider configuration. Verify an actual Copilot response before calling the integration operational.
+
+The demo service uses 10 AI requests/minute per server-observed IP and a 1-credit process-local daily guard. The current limiter and credit tracker are in memory; restarts, idle shutdowns and multiple instances reset or separate these counters. They are not a durable account-wide spending limit. Monitor the provider account's usage independently.
+
+Render free instances sleep after 15 minutes of inactivity and can take about a minute to wake. The frontend permits startup time and distinguishes AI availability from local rule checks. See [Render's free-service limits](https://render.com/docs/free). When no backend is configured on GitHub Pages, the frontend avoids sending AI requests to the static host; local safety/privacy checks remain available and are labeled as local results.
+
 Never put API keys, model-provider tokens or other secrets in `VITE_*`, repository files, browser storage or static assets. The repository does not provision your production backend or grant access to private Adaption resources.
 
 ## CI and maintenance

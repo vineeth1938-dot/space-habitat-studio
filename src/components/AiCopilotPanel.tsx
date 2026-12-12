@@ -110,6 +110,7 @@ export const AiCopilotPanel: React.FC = () => {
   const [safetyData, setSafetyData] = useState<SafetyAnalysisResponse | null>(null);
   const [safetyLoading, setSafetyLoading] = useState(false);
   const [safetyError, setSafetyError] = useState<string | null>(null);
+  const [localSafetyRun, setLocalSafetyRun] = useState(false);
 
   // AI Optimize state
   const [optGoal, setOptGoal] = useState('');
@@ -255,8 +256,14 @@ export const AiCopilotPanel: React.FC = () => {
   };
 
   const handleRunSafety = async () => {
-    setSafetyLoading(true);
     setSafetyError(null);
+    setSafetyData(null);
+    if (!isLiveAiReady) {
+      setLocalSafetyRun(true);
+      return;
+    }
+    setLocalSafetyRun(false);
+    setSafetyLoading(true);
     try {
       const resp = await runAiSafetyAnalysis({ mission, zones, activeDeck });
       setSafetyData(resp);
@@ -398,7 +405,7 @@ export const AiCopilotPanel: React.FC = () => {
           <span>
             {mission.crewSize} crew • {mission.durationDays}d • {mission.gravity} • {mission.hull.decks}D ({report.score}/100)
           </span>
-          {aiStatus?.credits && (
+          {aiStatus?.backendReachable && aiStatus.credits && (
             <span>
               {aiStatus.credits.sessionEstimatedCredits.toFixed(4)} /{' '}
               {aiStatus.credits.dailyBudgetCredits} cr
@@ -594,7 +601,7 @@ export const AiCopilotPanel: React.FC = () => {
               ) : (
                 <ShieldAlert className="w-3.5 h-3.5" />
               )}
-              <span>{safetyLoading ? 'Analyzing Layout...' : 'Run Deep Safety & Privacy Audit'}</span>
+              <span>{safetyLoading ? 'Analyzing Layout...' : isLiveAiReady ? 'Run Deep Safety & Privacy Audit' : 'Run Local Safety & Privacy Audit'}</span>
             </button>
 
             {safetyError && (
@@ -603,18 +610,18 @@ export const AiCopilotPanel: React.FC = () => {
               </div>
             )}
 
-            {safetyData && (
-              <div className="rounded-lg bg-white border border-[var(--border-subtle)] p-2 text-[11px] space-y-1">
+            {(safetyData || localSafetyRun) && (
+              <div role="status" className="rounded-lg bg-white border border-[var(--border-subtle)] p-2 text-[11px] space-y-1">
                 <div className="font-semibold text-slate-900 flex items-center justify-between">
-                  <span>Analysis Summary</span>
-                  {safetyData.usage && (
+                  <span>{safetyData?.aiAvailable ? 'AI-assisted analysis' : 'Local rule audit'}</span>
+                  {safetyData?.usage && (
                     <span className="text-[9.5px] font-mono-telemetry text-[var(--text-muted)]">
                       {safetyData.usage.latencyMs}ms
                     </span>
                   )}
                 </div>
                 <p className="text-[10.5px] text-[var(--text-secondary)] leading-snug">
-                  {safetyData.summary}
+                  {safetyData?.summary ?? 'Local safety and privacy rules evaluated for the current layout. No AI inference was used.'}
                 </p>
               </div>
             )}
