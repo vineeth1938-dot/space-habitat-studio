@@ -6,11 +6,11 @@
 
 Choose a preset, then open **Mission** to set the crew and duration. The default faulty-baseline preset is a demonstration with intentionally poor placement; a low design score on that preset is expected.
 
-The left rail groups **Zones**, **Mission**, **Geom** and **Res**. The right-hand audit explains modeled design issues. Snapshots, comparisons, undo and exports help you inspect alternatives without treating an optimized layout as independently certified.
+The left rail groups **Zones**, **Mission**, **Geometry** and **Resources**. The right-hand audit explains modeled design issues. Snapshots, comparisons, undo and exports help you inspect alternatives without treating an optimized layout as independently certified.
 
 ## Geometry and measurements
 
-Use **Geom** for dimensions and footprint presets. The custom outline editor supports concave planar boundaries, vertex/coordinate editing and internal exclusion holes. Resolve invalid outlines and review the affected-room preview before applying a boundary change. Inspect the result in both 2D and 3D.
+Use **Geometry** for dimensions and footprint presets. The custom outline editor supports concave planar boundaries, vertex/coordinate editing and internal exclusion holes. Resolve invalid outlines and review the affected-room preview before applying a boundary change. Inspect the result in both 2D and 3D.
 
 Keep units and wall/deck measurements consistent. Narrow passages, holes and wall offsets can reduce usable area. Existing rooms and locked modules may prevent a proposed boundary from being applied. Supported geometry is bounded by the editor's validation and computational limits; it is not arbitrary sculpted 3D CAD.
 
@@ -25,8 +25,8 @@ Legacy/preset layouts can have no explicit resource configuration. The applicati
 ### A six-crew example
 
 1. In **Mission**, select **6 crew** and **30 days**.
-2. Open **Res**.
-3. Choose **Load NTRS Table 1 Open-Loop Baseline**.
+2. Open **Resources**.
+3. Choose **Start with stored supplies** (NASA NTRS Table 1 open-loop example).
 4. Inspect the example rates, supplied inventory and CO2-removal capacity. This preset sizes example inventories to the chosen duration; replace them with actual planned values.
 5. Add reserve days and adjust inventories accordingly. Reduce a supply or equipment capacity to see the limiting subsystem and shortfall change.
 

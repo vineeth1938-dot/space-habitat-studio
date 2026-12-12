@@ -308,17 +308,19 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                         : report.resources.status === 'not_assessed'
                           ? 'bg-slate-50 text-slate-700 border-slate-300'
-                          : 'bg-amber-50 text-amber-900 border-amber-300'
+                          : report.resources.status === 'critical_shortfall'
+                            ? 'bg-rose-50 text-rose-800 border-rose-300'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
                     }`}
                   >
                     Resources:{' '}
                     {report.resources.status === 'not_assessed'
-                      ? 'Not Assessed'
+                      ? 'Not assessed · set up in Resources'
                       : report.resources.status === 'adequate'
                         ? `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d OK`
                         : report.resources.status === 'critical_shortfall'
                           ? `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d Crit Shortfall`
-                          : `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d ${report.resources.status}`}
+                          : `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d ${report.resources.status === 'incomplete' ? 'Incomplete' : 'Deficit'}`}
                   </span>
                 </div>
               </div>

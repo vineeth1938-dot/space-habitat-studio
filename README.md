@@ -23,8 +23,8 @@ Design a space habitat in 2D and 3D, explore custom footprints, and check how la
 ## Try it in three minutes
 
 1. [Open the studio](https://vineeth1938-dot.github.io/space-habitat-studio/) and inspect the **Cramped Faulty Baseline**. Its warnings are intentional demonstration data.
-2. Open **Mission** to set crew size and duration. Use **Geom** for measurements and footprint editing.
-3. Open **Res** to initialize a resource study. Start with **Load NTRS Table 1 Open-Loop Baseline**, then inspect the assumptions and inventory/equipment settings.
+2. Open **Mission** to set crew size and duration. Use **Geometry** for measurements and footprint editing.
+3. Open **Resources** to initialize a resource study. Start with **Start with stored supplies** (NASA NTRS Table 1 open-loop example), then inspect the assumptions and inventory/equipment settings.
 4. Run **Auto-Optimize**, compare the results and use **3D Walk** to inspect the layout. Review remaining warnings before exporting.
 
 ### What does “Resource Adequacy” mean?
