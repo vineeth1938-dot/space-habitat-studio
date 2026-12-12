@@ -562,3 +562,170 @@ export function evaluateEgressAStar(hull: HullGeometry, zones: ZoneNode[]): Egre
     gridResolutionM: EGRESS_GRID_RES,
   };
 }
+
+function findNearestUnblockedCell(grid: GridData, x: number, y: number): number {
+  const { cols, rows, blocked } = grid;
+  const baseC = Math.max(0, Math.min(cols - 1, Math.floor(x / EGRESS_GRID_RES)));
+  const baseR = Math.max(0, Math.min(rows - 1, Math.floor(y / EGRESS_GRID_RES)));
+  if (blocked[baseR * cols + baseC] === 0) {
+    return baseR * cols + baseC;
+  }
+
+  let bestIdx = -1;
+  let bestDistSq = Infinity;
+  for (let rad = 1; rad <= 16; rad++) {
+    for (let dr = -rad; dr <= rad; dr++) {
+      for (let dc = -rad; dc <= rad; dc++) {
+        if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;
+        const r = baseR + dr;
+        const c = baseC + dc;
+        if (r < 0 || r >= rows || c < 0 || c >= cols) continue;
+        const idx = r * cols + c;
+        if (blocked[idx] === 0) {
+          const cx = (c + 0.5) * EGRESS_GRID_RES;
+          const cy = (r + 0.5) * EGRESS_GRID_RES;
+          const dSq = (cx - x) * (cx - x) + (cy - y) * (cy - y);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestIdx = idx;
+          }
+        }
+      }
+    }
+    if (bestIdx !== -1) return bestIdx;
+  }
+  return -1;
+}
+
+export function snapPointToWalkableFloor(
+  hull: HullGeometry,
+  deckZones: ZoneNode[],
+  x: number,
+  y: number
+): EgressPoint | null {
+  const grid = buildDeckGrid(hull, deckZones);
+  const idx = findNearestUnblockedCell(grid, x, y);
+  if (idx === -1) return null;
+  const r = Math.floor(idx / grid.cols);
+  const c = idx % grid.cols;
+  return {
+    x: Number(((c + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+    y: Number(((r + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+  };
+}
+
+/**
+ * Obstacle-avoiding A* pathfinder between custom Point A (Start) and Point B (Destination)
+ * on a deck's walkable floor.
+ */
+export function computePointToPointAStar(
+  hull: HullGeometry,
+  deckZones: ZoneNode[],
+  startPt: EgressPoint,
+  endPt: EgressPoint
+): { reachable: boolean; points: EgressPoint[]; distanceM: number } {
+  const grid = buildDeckGrid(hull, deckZones);
+  const sIdx = findNearestUnblockedCell(grid, startPt.x, startPt.y);
+  const gIdx = findNearestUnblockedCell(grid, endPt.x, endPt.y);
+
+  if (sIdx === -1 || gIdx === -1) {
+    return { reachable: false, points: [startPt, endPt], distanceM: 0 };
+  }
+  if (sIdx === gIdx) {
+    return { reachable: true, points: [startPt, endPt], distanceM: 0 };
+  }
+
+  const { cols, rows, blocked, clearance } = grid;
+  const total = cols * rows;
+  const gr = Math.floor(gIdx / cols);
+  const gc = gIdx % cols;
+
+  const gScore = new Float32Array(total);
+  gScore.fill(Infinity);
+  const cameFrom = new Int32Array(total);
+  cameFrom.fill(-1);
+  const closed = new Uint8Array(total);
+
+  const open = new MinHeap();
+  gScore[sIdx] = 0;
+  const sr = Math.floor(sIdx / cols);
+  const sc = sIdx % cols;
+  open.push(sIdx, Math.hypot(sr - gr, sc - gc) * EGRESS_GRID_RES);
+
+  let found = false;
+  while (open.size > 0) {
+    const curr = open.pop();
+    if (closed[curr]) continue;
+    closed[curr] = 1;
+    if (curr === gIdx) {
+      found = true;
+      break;
+    }
+
+    const cr = Math.floor(curr / cols);
+    const cc = curr % cols;
+    const currG = gScore[curr];
+
+    for (let i = 0; i < 8; i++) {
+      const dr = NEIGHBORS_8[i][0];
+      const dc = NEIGHBORS_8[i][1];
+      const stepFactor = NEIGHBORS_8[i][2];
+      const nr = cr + dr;
+      const nc = cc + dc;
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+
+      const nIdx = nr * cols + nc;
+      if (blocked[nIdx] === 1 || closed[nIdx] === 1) continue;
+      if (dr !== 0 && dc !== 0) {
+        if (blocked[cr * cols + nc] === 1 || blocked[nr * cols + cc] === 1) continue;
+      }
+
+      const stepDist = stepFactor * EGRESS_GRID_RES;
+      const wallBias = clearance[nIdx] <= EGRESS_GRID_RES ? 0.22 : 0;
+      const tentativeG = currG + stepDist + wallBias;
+
+      if (tentativeG < gScore[nIdx]) {
+        cameFrom[nIdx] = curr;
+        gScore[nIdx] = tentativeG;
+        const h = Math.hypot(nr - gr, nc - gc) * EGRESS_GRID_RES;
+        open.push(nIdx, tentativeG + h);
+      }
+    }
+  }
+
+  if (!found) {
+    return { reachable: false, points: [startPt, endPt], distanceM: 0 };
+  }
+
+  const cells: number[] = [];
+  let cur = gIdx;
+  while (cur !== -1) {
+    cells.push(cur);
+    cur = cameFrom[cur];
+  }
+  cells.reverse();
+
+  let distM = 0;
+  const points: EgressPoint[] = [];
+  for (let i = 0; i < cells.length; i++) {
+    const idx = cells[i];
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    if (i > 0) {
+      const prev = cells[i - 1];
+      const pr = Math.floor(prev / cols);
+      const pc = prev % cols;
+      distM += Math.hypot(r - pr, c - pc) * EGRESS_GRID_RES;
+    }
+    points.push({
+      x: Number(((c + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+      y: Number(((r + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+    });
+  }
+
+  return {
+    reachable: true,
+    points,
+    distanceM: Number(distM.toFixed(2)),
+  };
+}

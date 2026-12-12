@@ -1,4 +1,6 @@
-# Stage 1 publication provenance
+# Publication provenance
+
+## Stage 1 — foundation
 
 This sanitized publication snapshot derives from these genuine existing foundation commits:
 
@@ -12,3 +14,14 @@ The original repository, genuine commit authors/dates and complete source histor
 Publication changes replace a personal screenshot directory with a portable relative output directory, exclude generated TypeScript cache and local artifacts, correct a stale hosted-demo claim, and add this provenance. No application feature or engine behavior is changed. This stage includes the foundation editor and engineering tools; later Adaption AI stages are outside this snapshot.
 
 Repository visibility remains private. Publishing source code does not deploy a hosted application. Later publication stages require separate authorization.
+
+## Stage 2 — 2D/3D views, frosted UI and multi-deck placement
+
+This publication snapshot derives from the genuine source checkpoint `3cc1bb88f9899d9183a93ad4b461b6a4b8cfb972` and source changes after the Stage 1 checkpoint:
+
+- `2e0bfffcce45aaaf160ee74a1384049f523fcc15` — live 3D corner picture-in-picture, custom A-to-B A* routing pins and frosted visual design, originally 2026-11-28.
+- `3cc1bb88f9899d9183a93ad4b461b6a4b8cfb972` — local drag improvements, three-deck switcher/placement and targeted audit fixes with undo, originally 2026-11-28.
+
+The parent is the already published sanitized Stage 1 commit `fb122e098e48b9d8380f6e041387a04614eb05f3`. The new publication commit uses its actual current timestamp and release author. The November source dates remain pre-hackathon development, not a fabricated current development timeline. Original source commits and backups stay unchanged privately. No original private-history commit is an ancestor of this sanitized publication lineage.
+
+Sanitization retains portable screenshot output, local-artifact exclusions and truthful publication/provenance documentation, and omits generated TypeScript cache. All application source and engine behavior reproduce the genuine Stage 2 source checkpoint. Stage 3 and later work is outside this snapshot and requires separate publication authorization. Repository visibility remains private; no deployment or automatic merge is authorized.

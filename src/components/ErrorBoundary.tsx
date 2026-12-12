@@ -39,19 +39,19 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       return (
         <div
           role="alert"
-          className="w-full h-full min-h-[160px] bg-[#090D16] border border-rose-500/35 rounded-lg p-5 flex flex-col items-center justify-center text-center gap-2.5"
+          className="w-full h-full min-h-[160px] bg-white/90 border border-rose-200 rounded-xl p-5 flex flex-col items-center justify-center text-center gap-2.5"
         >
-          <AlertTriangle className="w-7 h-7 text-amber-400" />
-          <div className="text-xs font-semibold text-slate-100">
+          <AlertTriangle className="w-6 h-6 text-amber-600" />
+          <div className="text-xs font-semibold text-slate-900">
             {this.props.panelName} Isolated Fault Recovery
           </div>
-          <p className="text-[11px] text-slate-400 max-w-sm font-mono-telemetry">
+          <p className="text-[11px] text-slate-600 max-w-sm font-mono-telemetry">
             {this.state.message || 'Subsystem recovered safely without losing mission state.'}
           </p>
           <button
             type="button"
             onClick={this.handleReset}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-xs font-medium cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reinitialize {this.props.panelName}

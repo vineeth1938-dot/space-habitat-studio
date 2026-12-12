@@ -205,7 +205,7 @@ export const CompareView: React.FC = () => {
       snap: rightSnap,
       deck: safeDeckB,
       setDeck: setDeckB,
-      accent: 'border-cyan-500/45',
+      accent: 'border-sky-300',
       onSelect: (id: string) => setComparePair(leftSnap.id, id),
     },
   ];
@@ -213,10 +213,10 @@ export const CompareView: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-[var(--surface-canvas)]">
       {/* Compare Toolbar */}
-      <div className="px-3.5 py-2.5 bg-[var(--surface-panel)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
+      <div className="px-4 py-2.5 frosted-bar border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2">
-          <Columns2 className="w-4 h-4 text-cyan-300 shrink-0" />
-          <h2 className="text-xs font-bold text-[var(--text-primary)] text-balance">
+          <Columns2 className="w-4 h-4 text-sky-700 shrink-0" />
+          <h2 className="text-xs font-semibold text-[var(--text-primary)] text-balance">
             Side-by-Side Trade-Study Comparison
           </h2>
         </div>
@@ -229,25 +229,25 @@ export const CompareView: React.FC = () => {
               onChange={(e) => setLabelInput(e.target.value)}
               placeholder="Snapshot label (optional)"
               aria-label="Snapshot label"
-              className="bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] w-40 sm:w-48 outline-none focus:border-cyan-400"
+              className="bg-white border border-[var(--border-subtle)] rounded-lg px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] w-40 sm:w-48 outline-none focus:border-sky-600"
             />
             <button
               type="submit"
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-cyan-200 text-xs font-medium cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer transition-colors"
             >
               <Camera className="w-3.5 h-3.5" />
               <span>Save Current</span>
             </button>
           </form>
 
-          <div className="flex items-center bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded p-0.5 text-[11px]">
+          <div className="flex items-center bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-lg p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setPreviewMode('2d')}
-              className={`px-2 py-0.5 rounded cursor-pointer ${
+              className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
                 previewMode === '2d'
-                  ? 'bg-[var(--surface-elevated)] text-cyan-200'
-                  : 'text-[var(--text-secondary)]'
+                  ? 'bg-white text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
               2D CAD
@@ -255,36 +255,36 @@ export const CompareView: React.FC = () => {
             <button
               type="button"
               onClick={() => setPreviewMode('3d')}
-              className={`px-2 py-0.5 rounded cursor-pointer ${
+              className={`px-2.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors ${
                 previewMode === '3d'
-                  ? 'bg-[var(--surface-elevated)] text-cyan-200'
-                  : 'text-[var(--text-secondary)]'
+                  ? 'bg-white text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              3D WebGL
+              3D Cabin
             </button>
           </div>
         </div>
       </div>
 
       {/* Split-Screen Previews + Delta Table */}
-      <div className="flex-1 flex flex-col overflow-y-auto p-3.5 gap-4">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+      <div className="flex-1 flex flex-col overflow-y-auto p-4 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {slots.map(({ slot, title, snap, deck, setDeck, accent, onSelect }) => (
             <div
               key={slot}
-              className={`bg-[var(--surface-panel)] border ${accent} rounded-xl overflow-hidden flex flex-col`}
+              className={`bg-white border ${accent} rounded-xl shadow-xs overflow-hidden flex flex-col`}
             >
-              <div className="px-3 py-2 bg-[var(--surface-elevated)]/60 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
+              <div className="px-3 py-2 bg-[var(--surface-elevated)]/70 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className="text-[11px] font-mono-telemetry font-bold text-cyan-300 shrink-0">
+                  <span className="text-[11px] font-mono-telemetry font-bold text-sky-800 shrink-0">
                     {title}
                   </span>
                   <select
                     aria-label={`Select ${title}`}
                     value={snap.id}
                     onChange={(e) => onSelect(e.target.value)}
-                    className="bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded px-2 py-1 text-xs text-[var(--text-primary)] min-w-0 flex-1 truncate outline-none focus:border-cyan-400 cursor-pointer"
+                    className="bg-white border border-[var(--border-subtle)] rounded-md px-2 py-1 text-xs text-[var(--text-primary)] min-w-0 flex-1 truncate outline-none focus:border-sky-600 cursor-pointer"
                   >
                     {allOptions.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -296,7 +296,7 @@ export const CompareView: React.FC = () => {
 
                 <div className="flex items-center gap-1.5 font-mono-telemetry text-xs">
                   {previewMode === '2d' && snap.mission.hull.decks > 1 && (
-                    <div className="flex items-center bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded p-0.5 gap-0.5">
+                    <div className="flex items-center bg-white border border-[var(--border-subtle)] rounded-md p-0.5 gap-0.5">
                       {Array.from({ length: snap.mission.hull.decks }).map((_, d) => (
                         <button
                           key={d}
@@ -304,7 +304,7 @@ export const CompareView: React.FC = () => {
                           onClick={() => setDeck(d)}
                           className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
                             deck === d
-                              ? 'bg-cyan-500/20 text-cyan-200 font-semibold'
+                              ? 'bg-sky-600 text-white font-semibold'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
@@ -315,12 +315,12 @@ export const CompareView: React.FC = () => {
                   )}
 
                   <span
-                    className={`px-2 py-0.5 rounded font-bold ${
+                    className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${
                       snap.report.score >= 85
-                        ? 'bg-emerald-500/15 text-emerald-200'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                         : snap.report.score >= 60
-                          ? 'bg-amber-500/15 text-amber-200'
-                          : 'bg-rose-500/15 text-rose-200'
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-rose-50 text-rose-800 border-rose-200'
                     }`}
                   >
                     {snap.report.score}/100
@@ -331,7 +331,7 @@ export const CompareView: React.FC = () => {
                     onClick={() => loadSnapshotIntoStudio(snap.id)}
                     title="Open this layout in Studio"
                     aria-label={`Open ${title} in Studio`}
-                    className="p-1 rounded bg-[var(--surface-canvas)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-cyan-200 cursor-pointer"
+                    className="p-1 rounded-md bg-white border border-[var(--border-subtle)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-sky-700 cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
@@ -342,7 +342,7 @@ export const CompareView: React.FC = () => {
                       onClick={() => deleteSnapshot(snap.id)}
                       title="Delete saved snapshot"
                       aria-label={`Delete ${title}`}
-                      className="p-1 rounded bg-[var(--surface-canvas)] hover:bg-rose-950 text-[var(--text-muted)] hover:text-rose-200 cursor-pointer"
+                      className="p-1 rounded-md bg-white border border-[var(--border-subtle)] hover:bg-rose-50 text-[var(--text-muted)] hover:text-rose-700 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -372,7 +372,7 @@ export const CompareView: React.FC = () => {
                 )}
               </div>
 
-              <div className="px-3 py-1.5 bg-[var(--surface-canvas)] border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-mono-telemetry text-[var(--text-muted)]">
+              <div className="px-3 py-1.5 bg-[var(--surface-elevated)]/60 border-t border-[var(--border-subtle)] flex items-center justify-between text-[11px] font-mono-telemetry text-[var(--text-muted)]">
                 <span>
                   {snap.mission.crewSize} Crew • {snap.mission.durationDays}d •{' '}
                   {snap.mission.gravity}
@@ -387,18 +387,18 @@ export const CompareView: React.FC = () => {
         </div>
 
         {/* Delta Metrics Table */}
-        <div className="bg-[var(--surface-panel)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-[var(--surface-elevated)]/60 border-b border-[var(--border-subtle)] text-xs font-bold text-[var(--text-primary)]">
+        <div className="bg-white border border-[var(--border-subtle)] rounded-xl shadow-xs overflow-hidden">
+          <div className="px-4 py-2.5 bg-[var(--surface-elevated)]/70 border-b border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-primary)]">
             Engineering Trade-Study Delta Matrix (Candidate B vs Baseline A)
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)] bg-[var(--surface-canvas)]/70">
-                  <th className="py-2 px-3.5">Metric</th>
-                  <th className="py-2 px-3.5 font-mono-telemetry">Baseline A</th>
-                  <th className="py-2 px-3.5 font-mono-telemetry">Candidate B</th>
-                  <th className="py-2 px-3.5 font-mono-telemetry">Delta (B − A)</th>
+                <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-muted)] bg-[var(--surface-elevated)]/40">
+                  <th className="py-2 px-4">Metric</th>
+                  <th className="py-2 px-4 font-mono-telemetry">Baseline A</th>
+                  <th className="py-2 px-4 font-mono-telemetry">Candidate B</th>
+                  <th className="py-2 px-4 font-mono-telemetry">Delta (B − A)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]/75 text-xs">
@@ -411,26 +411,26 @@ export const CompareView: React.FC = () => {
                         : row.delta < 0;
                   const deltaColor = row.specialDelta
                     ? row.specialDelta.tone === 'good'
-                      ? 'text-emerald-300'
-                      : 'text-rose-300'
+                      ? 'text-emerald-700'
+                      : 'text-rose-700'
                     : improved === null
                       ? 'text-[var(--text-muted)]'
                       : improved
-                        ? 'text-emerald-300'
-                        : 'text-rose-300';
+                        ? 'text-emerald-700'
+                        : 'text-rose-700';
 
                   return (
-                    <tr key={row.label} className="hover:bg-[var(--surface-elevated)]/40">
-                      <td className="py-2 px-3.5 font-medium text-[var(--text-primary)]">
+                    <tr key={row.label} className="hover:bg-[var(--surface-elevated)]/55">
+                      <td className="py-2 px-4 font-medium text-[var(--text-primary)]">
                         {row.label}
                       </td>
-                      <td className="py-2 px-3.5 font-mono-telemetry text-[var(--text-secondary)]">
+                      <td className="py-2 px-4 font-mono-telemetry text-[var(--text-secondary)]">
                         {row.aVal}
                       </td>
-                      <td className="py-2 px-3.5 font-mono-telemetry text-[var(--text-primary)] font-semibold">
+                      <td className="py-2 px-4 font-mono-telemetry text-[var(--text-primary)] font-semibold">
                         {row.bVal}
                       </td>
-                      <td className={`py-2 px-3.5 font-mono-telemetry font-bold ${deltaColor}`}>
+                      <td className={`py-2 px-4 font-mono-telemetry font-bold ${deltaColor}`}>
                         {row.specialDelta ? (
                           <span className="inline-flex items-center gap-1">
                             {row.specialDelta.tone === 'good' ? (

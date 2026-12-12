@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import {
+  AppliedRuleFixSummary,
+  EgressPoint,
   EvaluationReport,
   HullGeometry,
   LayoutSnapshot,
@@ -16,6 +18,11 @@ import { HABITAT_PRESETS } from '../data/presets';
 import { ZONE_CATALOG } from '../data/zoneCatalog';
 import { evaluateHabitat } from '../engine/ruleEngine';
 import { autoOptimizeLayout } from '../engine/autoOptimize';
+import { applyTargetedRuleFix } from '../engine/targetedFix';
+import {
+  computePointToPointAStar,
+  snapPointToWalkableFloor,
+} from '../engine/egressAStar';
 import {
   clampZoneToHull,
   getHullBounds,
@@ -33,6 +40,7 @@ import {
 } from '../services/noaaSpaceWeather';
 
 export type ActiveView = 'studio' | 'compare' | 'weather';
+export type ViewportMode = '2d' | '3d' | 'split';
 export type MobileDrawer = 'none' | 'left' | 'right';
 export const LIVE_SNAPSHOT_ID = '__live__';
 
@@ -43,6 +51,94 @@ interface HistoryEntry {
   zones: ZoneNode[];
 }
 
+export interface ActiveWalkRoute {
+  isCustom: boolean;
+  pointA: EgressPoint;
+  pointB: EgressPoint;
+  reachable: boolean;
+  points: EgressPoint[];
+  distanceM: number;
+}
+
+export function formatDeckLabel(deckIdx: number, totalDecks: number, concise = false): string {
+  const num = deckIdx + 1;
+  if (totalDecks <= 1) return concise ? 'D1' : 'Deck 1';
+  if (totalDecks === 2) {
+    const tag = deckIdx === 0 ? 'Lower' : 'Upper';
+    return concise ? `D${num} (${tag})` : `Deck ${num} (${tag})`;
+  }
+  if (totalDecks === 3) {
+    const tag = deckIdx === 0 ? 'Lower' : deckIdx === 1 ? 'Mid' : 'Upper';
+    return concise ? `D${num} (${tag})` : `Deck ${num} (${tag})`;
+  }
+  return concise ? `D${num}` : `Deck ${num}`;
+}
+
+export function resolveActiveWalkRoute(
+  mission: MissionConfig,
+  zones: ZoneNode[],
+  report: EvaluationReport,
+  activeDeck: number,
+  walkPointA: EgressPoint | null,
+  walkPointB: EgressPoint | null
+): ActiveWalkRoute {
+  const { width, depth, wall } = getHullBounds(mission.hull);
+  const deckZones = zones.filter((z) => z.deck === activeDeck);
+
+  // Default A -> B derived from longest reachable A* egress path on active deck (or corridor spine)
+  const deckReachable = report.egress.airlockPaths
+    .filter((p) => p.deck === activeDeck && p.reachable && p.points.length >= 2)
+    .sort((a, b) => b.distanceM - a.distanceM);
+
+  const fallbackA: EgressPoint =
+    deckReachable[0]?.points[0] ??
+    snapPointToWalkableFloor(mission.hull, deckZones, wall + 0.9, depth / 2) ?? {
+      x: Number((wall + 0.9).toFixed(2)),
+      y: Number((depth / 2).toFixed(2)),
+    };
+
+  const fallbackB: EgressPoint =
+    deckReachable[0]?.points[deckReachable[0].points.length - 1] ??
+    snapPointToWalkableFloor(mission.hull, deckZones, width - wall - 1.2, depth / 2) ?? {
+      x: Number((width - wall - 1.2).toFixed(2)),
+      y: Number((depth / 2).toFixed(2)),
+    };
+
+  if (!walkPointA && !walkPointB) {
+    if (deckReachable[0]) {
+      return {
+        isCustom: false,
+        pointA: fallbackA,
+        pointB: fallbackB,
+        reachable: true,
+        points: deckReachable[0].points,
+        distanceM: deckReachable[0].distanceM,
+      };
+    }
+    const spine = computePointToPointAStar(mission.hull, deckZones, fallbackA, fallbackB);
+    return {
+      isCustom: false,
+      pointA: fallbackA,
+      pointB: fallbackB,
+      reachable: spine.reachable,
+      points: spine.points,
+      distanceM: spine.distanceM,
+    };
+  }
+
+  const effA = walkPointA ?? fallbackA;
+  const effB = walkPointB ?? fallbackB;
+  const custom = computePointToPointAStar(mission.hull, deckZones, effA, effB);
+  return {
+    isCustom: true,
+    pointA: effA,
+    pointB: effB,
+    reachable: custom.reachable,
+    points: custom.points,
+    distanceM: custom.distanceM,
+  };
+}
+
 export interface HabitatState {
   activePresetId: string;
   mission: MissionConfig;
@@ -51,10 +147,17 @@ export interface HabitatState {
 
   activeDeck: number;
   activeView: ActiveView;
+  viewportMode: ViewportMode;
+  leftSidebarCollapsed: boolean;
+  rightSidebarCollapsed: boolean;
   mobileDrawer: MobileDrawer;
   selectedZoneId: string | null;
   highlightedZoneIds: string[];
   focusPulseTick: number;
+
+  walkPointA: EgressPoint | null;
+  walkPointB: EgressPoint | null;
+  walkRouteTick: number;
 
   showEgressOverlay: boolean;
   showHazardOverlay: boolean;
@@ -69,6 +172,7 @@ export interface HabitatState {
   past: HistoryEntry[];
   future: HistoryEntry[];
   lastOptimization: OptimizationSummary | null;
+  lastRuleFix: AppliedRuleFixSummary | null;
 
   snapshots: LayoutSnapshot[];
   compareIds: [string, string];
@@ -92,6 +196,8 @@ export interface HabitatState {
     y?: number,
     recordHistory?: boolean
   ) => void;
+  commitZoneFrame: (id: string, x: number, y: number, width: number, height: number) => void;
+  moveZoneToDeck: (id: string, targetDeck: number) => void;
   rotateZone: (id: string) => void;
   toggleZoneLock: (id: string) => void;
   duplicateZone: (id: string) => void;
@@ -99,8 +205,14 @@ export interface HabitatState {
   clearAllZones: () => void;
   selectZone: (id: string | null) => void;
   highlightZones: (ids: string[]) => void;
+  setWalkPointA: (x: number, y: number) => void;
+  setWalkPointB: (x: number, y: number) => void;
+  resetWalkPoints: () => void;
   setActiveDeck: (deck: number) => void;
   setActiveView: (view: ActiveView) => void;
+  setViewportMode: (mode: ViewportMode) => void;
+  toggleLeftSidebar: () => void;
+  toggleRightSidebar: () => void;
   setMobileDrawer: (drawer: MobileDrawer) => void;
   toggleEgressOverlay: () => void;
   toggleHazardOverlay: () => void;
@@ -115,6 +227,9 @@ export interface HabitatState {
   runAutoOptimize: () => void;
   revertOptimization: () => void;
   dismissOptimization: () => void;
+  applyRuleFix: (violationId: string) => void;
+  undoRuleFix: () => void;
+  dismissRuleFix: () => void;
   saveSnapshot: (customName?: string) => LayoutSnapshot;
   deleteSnapshot: (id: string) => void;
   loadSnapshotIntoStudio: (id: string) => void;
@@ -280,10 +395,17 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   activeDeck: 0,
   activeView: 'studio',
+  viewportMode: '2d',
+  leftSidebarCollapsed: false,
+  rightSidebarCollapsed: false,
   mobileDrawer: 'none',
   selectedZoneId: null,
   highlightedZoneIds: [],
   focusPulseTick: 0,
+
+  walkPointA: null,
+  walkPointB: null,
+  walkRouteTick: 0,
 
   showEgressOverlay: true,
   showHazardOverlay: true,
@@ -298,6 +420,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   past: [],
   future: [],
   lastOptimization: null,
+  lastRuleFix: null,
 
   snapshots: initialSnapshots,
   compareIds: [initialSnapshots[0]?.id ?? seedSnapshotA.id, LIVE_SNAPSHOT_ID],
@@ -322,7 +445,10 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       activeDeck: 0,
       selectedZoneId: null,
       highlightedZoneIds: [],
+      walkPointA: null,
+      walkPointB: null,
       lastOptimization: null,
+      lastRuleFix: null,
       past: pushHistory(state),
       future: [],
     });
@@ -476,6 +602,87 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     });
   },
 
+  commitZoneFrame: (id, x, y, width, height) => {
+    const state = get();
+    const target = state.zones.find((z) => z.id === id);
+    if (!target || target.locked) return;
+    const cat = ZONE_CATALOG[target.type] ?? ZONE_CATALOG.stowage;
+    const nextZone = clampZoneToHull(
+      {
+        ...target,
+        x: snapToGrid(x),
+        y: snapToGrid(y),
+        width: Math.max(cat.minWidth, snapToGrid(width)),
+        height: Math.max(cat.minHeight, snapToGrid(height)),
+      },
+      state.mission.hull
+    );
+    if (
+      Math.abs(nextZone.x - target.x) < 0.001 &&
+      Math.abs(nextZone.y - target.y) < 0.001 &&
+      Math.abs(nextZone.width - target.width) < 0.001 &&
+      Math.abs(nextZone.height - target.height) < 0.001
+    ) {
+      return;
+    }
+    const zones = state.zones.map((z) => (z.id === id ? nextZone : z));
+    const { report, stormStress } = recompute(state.mission, zones, state.weather);
+    set({
+      zones,
+      report,
+      stormStress,
+      lastRuleFix: null,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  moveZoneToDeck: (id, targetDeck) => {
+    const state = get();
+    const target = state.zones.find((z) => z.id === id);
+    if (!target || target.locked) return;
+    const safeDeck = Math.max(0, Math.min(state.mission.hull.decks - 1, Math.round(targetDeck)));
+    if (safeDeck === target.deck) return;
+
+    const candidateDirect = clampZoneToHull({ ...target, deck: safeDeck }, state.mission.hull);
+    const deckPeers = state.zones.filter((z) => z.deck === safeDeck && z.id !== id);
+    const overlapsOnTargetDeck = deckPeers.some(
+      (other) => getRectOverlapArea(candidateDirect, other) > 0.01
+    );
+
+    const finalZone = overlapsOnTargetDeck
+      ? (() => {
+          const openPos = findOpenPlacement(
+            state.mission,
+            state.zones.filter((z) => z.id !== id),
+            safeDeck,
+            target.width,
+            target.height
+          );
+          return clampZoneToHull(
+            { ...target, deck: safeDeck, x: openPos.x, y: openPos.y },
+            state.mission.hull
+          );
+        })()
+      : candidateDirect;
+
+    const zones = state.zones.map((z) => (z.id === id ? finalZone : z));
+    const { report, stormStress } = recompute(state.mission, zones, state.weather);
+    set({
+      zones,
+      activeDeck: safeDeck,
+      selectedZoneId: id,
+      highlightedZoneIds: [id],
+      walkPointA: null,
+      walkPointB: null,
+      report,
+      stormStress,
+      lastRuleFix: null,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
   rotateZone: (id) => {
     const state = get();
     const target = state.zones.find((z) => z.id === id);
@@ -514,7 +721,8 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const state = get();
     const src = state.zones.find((z) => z.id === id);
     if (!src) return;
-    const pos = findOpenPlacement(state.mission, state.zones, src.deck, src.width, src.height);
+    const targetDeck = state.activeDeck;
+    const pos = findOpenPlacement(state.mission, state.zones, targetDeck, src.width, src.height);
     const sameTypeCount = state.zones.filter((z) => z.type === src.type).length + 1;
     const baseCat = ZONE_CATALOG[src.type] ?? ZONE_CATALOG.stowage;
     const clone: ZoneNode = clampZoneToHull(
@@ -522,6 +730,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
         ...src,
         id: `${src.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         label: `${baseCat.label} #${sameTypeCount}`,
+        deck: targetDeck,
         x: pos.x,
         y: pos.y,
         locked: false,
@@ -536,7 +745,8 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       stormStress,
       selectedZoneId: clone.id,
       highlightedZoneIds: [clone.id],
-      activeDeck: clone.deck,
+      activeDeck: targetDeck,
+      lastRuleFix: null,
       past: pushHistory(state),
       future: [],
     });
@@ -592,13 +802,65 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     }
   },
 
+  setWalkPointA: (x, y) => {
+    const state = get();
+    const deckZones = state.zones.filter((z) => z.deck === state.activeDeck);
+    const snapped = snapPointToWalkableFloor(state.mission.hull, deckZones, x, y);
+    if (!snapped) return;
+    const curRoute = resolveActiveWalkRoute(
+      state.mission,
+      state.zones,
+      state.report,
+      state.activeDeck,
+      state.walkPointA,
+      state.walkPointB
+    );
+    set({
+      walkPointA: snapped,
+      walkPointB: state.walkPointB ?? curRoute.pointB,
+      walkRouteTick: state.walkRouteTick + 1,
+    });
+  },
+
+  setWalkPointB: (x, y) => {
+    const state = get();
+    const deckZones = state.zones.filter((z) => z.deck === state.activeDeck);
+    const snapped = snapPointToWalkableFloor(state.mission.hull, deckZones, x, y);
+    if (!snapped) return;
+    const curRoute = resolveActiveWalkRoute(
+      state.mission,
+      state.zones,
+      state.report,
+      state.activeDeck,
+      state.walkPointA,
+      state.walkPointB
+    );
+    set({
+      walkPointA: state.walkPointA ?? curRoute.pointA,
+      walkPointB: snapped,
+      selectedZoneId: null,
+      highlightedZoneIds: [],
+      walkRouteTick: state.walkRouteTick + 1,
+    });
+  },
+
+  resetWalkPoints: () =>
+    set((s) => ({
+      walkPointA: null,
+      walkPointB: null,
+      walkRouteTick: s.walkRouteTick + 1,
+    })),
+
   setActiveDeck: (deck) => {
     const state = get();
     const safeDeck = Math.max(0, Math.min(state.mission.hull.decks - 1, Math.round(deck)));
-    set({ activeDeck: safeDeck });
+    set({ activeDeck: safeDeck, walkPointA: null, walkPointB: null });
   },
 
   setActiveView: (view) => set({ activeView: view, mobileDrawer: 'none' }),
+  setViewportMode: (mode) => set({ viewportMode: mode, activeView: 'studio', mobileDrawer: 'none' }),
+  toggleLeftSidebar: () => set((s) => ({ leftSidebarCollapsed: !s.leftSidebarCollapsed })),
+  toggleRightSidebar: () => set((s) => ({ rightSidebarCollapsed: !s.rightSidebarCollapsed })),
   setMobileDrawer: (drawer) => set({ mobileDrawer: drawer }),
   toggleEgressOverlay: () => set((s) => ({ showEgressOverlay: !s.showEgressOverlay })),
   toggleHazardOverlay: () => set((s) => ({ showHazardOverlay: !s.showHazardOverlay })),
@@ -670,6 +932,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       past: state.past.slice(0, -1),
       future: [currentEntry, ...state.future.slice(0, 49)],
       lastOptimization: null,
+      lastRuleFix: null,
     });
   },
 
@@ -694,6 +957,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       stormStress,
       past: [...state.past, currentEntry],
       future: state.future.slice(1),
+      lastRuleFix: null,
     });
   },
 
@@ -718,6 +982,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       selectedZoneId: null,
       past: pushHistory(state),
       future: [],
+      lastRuleFix: null,
       lastOptimization: {
         beforeScore: res.beforeReport.score,
         afterScore: res.afterReport.score,
@@ -753,6 +1018,61 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   },
 
   dismissOptimization: () => set({ lastOptimization: null }),
+
+  applyRuleFix: (violationId) => {
+    const state = get();
+    const targetViolation = state.report.violations.find((v) => v.id === violationId);
+    if (!targetViolation || targetViolation.severity === 'PASS') return;
+
+    const beforeScore = state.report.score;
+    const fix = applyTargetedRuleFix(
+      state.mission,
+      state.zones,
+      violationId,
+      state.activeDeck
+    );
+    const { report, stormStress } = recompute(fix.mission, fix.zones, state.weather);
+    const nextDeck =
+      typeof fix.focusDeck === 'number'
+        ? Math.max(0, Math.min(fix.mission.hull.decks - 1, fix.focusDeck))
+        : Math.min(state.activeDeck, fix.mission.hull.decks - 1);
+
+    set({
+      mission: fix.mission,
+      zones: fix.zones,
+      activeDeck: nextDeck,
+      selectedZoneId: fix.affectedZoneIds[0] ?? null,
+      highlightedZoneIds: fix.affectedZoneIds,
+      focusPulseTick: state.focusPulseTick + 1,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+      lastOptimization: null,
+      lastRuleFix: {
+        ruleId: targetViolation.id,
+        ruleCode: targetViolation.ruleCode,
+        category: targetViolation.category,
+        title: targetViolation.title,
+        actionTaken: fix.actionTaken,
+        beforeScore,
+        afterScore: report.score,
+        affectedZoneIds: fix.affectedZoneIds,
+        timestamp: Date.now(),
+      },
+    });
+  },
+
+  undoRuleFix: () => {
+    const state = get();
+    if (!state.lastRuleFix || state.past.length === 0) {
+      set({ lastRuleFix: null });
+      return;
+    }
+    state.undo();
+  },
+
+  dismissRuleFix: () => set({ lastRuleFix: null }),
 
   saveSnapshot: (customName) => {
     const state = get();

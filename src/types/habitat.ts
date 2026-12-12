@@ -91,8 +91,22 @@ export interface RuleViolation {
   title: string;
   detail: string;
   metric: string;
+  requiredThreshold: string;
+  measuredValue: string;
   affectedZoneIds: string[];
   recommendation: string;
+}
+
+export interface AppliedRuleFixSummary {
+  ruleId: string;
+  ruleCode: string;
+  category: RuleCategory;
+  title: string;
+  actionTaken: string;
+  beforeScore: number;
+  afterScore: number;
+  affectedZoneIds: string[];
+  timestamp: number;
 }
 
 export interface AcousticPair {

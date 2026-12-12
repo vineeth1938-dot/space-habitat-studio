@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Box, ShieldAlert, Sparkles } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { Box, Maximize2, ShieldAlert, Sparkles } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { Floorplan2D } from './components/Floorplan2D';
@@ -12,18 +12,17 @@ import { AuditReportModal } from './components/AuditReportModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useHabitatStore } from './store/habitatStore';
 
-type ViewportSplit = 'split' | '2d' | '3d';
-
 export const App: React.FC = () => {
   const {
     activeView,
+    viewportMode,
     mobileDrawer,
     report,
+    setViewportMode,
     setMobileDrawer,
     runAutoOptimize,
     fetchLiveWeather,
   } = useHabitatStore();
-  const [splitMode, setSplitMode] = useState<ViewportSplit>('split');
 
   useEffect(() => {
     void fetchLiveWeather();
@@ -77,17 +76,27 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const isFullScreen3DWalk = activeView === 'studio' && viewportMode === '3d';
+
   return (
     <ErrorBoundary panelName="Space Habitat Studio">
       <div className="h-dvh w-screen flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)] overflow-hidden">
-        <TopBar />
-        <JudgeTourBanner />
+        {!isFullScreen3DWalk && <TopBar />}
+        {!isFullScreen3DWalk && <JudgeTourBanner />}
 
-        {activeView === 'studio' && (
+        {isFullScreen3DWalk && (
+          <main className="flex-1 w-full h-full min-h-0 relative">
+            <ErrorBoundary panelName="3D Cabin Walkthrough">
+              <Viewport3D fullScreenWalk />
+            </ErrorBoundary>
+          </main>
+        )}
+
+        {activeView === 'studio' && !isFullScreen3DWalk && (
           <div className="flex-1 flex min-h-0 overflow-hidden relative">
-            {/* Desktop Left Rail */}
+            {/* Desktop Collapsible Left Panel (~220px) */}
             <div className="hidden lg:flex h-full">
-              <ErrorBoundary panelName="Zone & Hull Configurator">
+              <ErrorBoundary panelName="Zones & Mission Panel">
                 <LeftSidebar />
               </ErrorBoundary>
             </div>
@@ -95,11 +104,11 @@ export const App: React.FC = () => {
             {/* Mobile Slide-Over Drawers */}
             {mobileDrawer !== 'none' && (
               <div
-                className="fixed inset-0 z-40 bg-black/70 lg:hidden flex"
+                className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs lg:hidden flex"
                 onClick={() => setMobileDrawer('none')}
               >
                 <div
-                  className={`h-full ${mobileDrawer === 'right' ? 'ml-auto' : ''}`}
+                  className={`h-full shadow-xl ${mobileDrawer === 'right' ? 'ml-auto' : ''}`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   {mobileDrawer === 'left' ? (
@@ -111,102 +120,84 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* Synchronized 2D + 3D Center Workspace */}
+            {/* Center Drafting & Split Workspace */}
             <main className="flex-1 flex flex-col min-w-0 min-h-0 relative bg-[var(--surface-canvas)]">
-              {/* Viewport Split Switcher */}
-              <div className="min-h-8 py-1 shrink-0 bg-[var(--surface-panel)] border-b border-[var(--border-subtle)] px-2.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                <div className="flex items-center gap-1.5 min-w-0">
+              {/* Mobile Quick-Access Floating Pills */}
+              <div className="lg:hidden absolute top-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between pointer-events-none">
+                <div className="flex items-center gap-1.5 pointer-events-auto">
                   <button
                     type="button"
                     onClick={() => setMobileDrawer('left')}
-                    className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface-elevated)] text-cyan-200 border border-[var(--border-strong)] text-[10px] font-medium cursor-pointer shrink-0"
+                    className="frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
                   >
-                    <Box className="w-3 h-3" />
-                    <span>Modules</span>
+                    <Box className="w-3 h-3 text-sky-700" />
+                    <span>Zones</span>
                   </button>
                   <button
                     type="button"
                     onClick={runAutoOptimize}
-                    className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-400 text-slate-950 text-[10px] font-bold cursor-pointer shrink-0"
+                    className="rounded-full px-2.5 py-1 inline-flex items-center gap-1 bg-sky-600 text-white text-[11px] font-semibold shadow-xs cursor-pointer"
                   >
                     <Sparkles className="w-3 h-3" />
                     <span>Optimize</span>
                   </button>
-                  <span className="hidden lg:inline text-[var(--text-muted)] text-[11px] truncate">
-                    Shortcuts: <span className="font-mono-telemetry text-[var(--text-secondary)]">R</span> rotate •{' '}
-                    <span className="font-mono-telemetry text-[var(--text-secondary)]">Del</span> remove •{' '}
-                    <span className="font-mono-telemetry text-[var(--text-secondary)]">Ctrl+Z</span> undo
-                  </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <div
-                    role="group"
-                    aria-label="Viewport Mode"
-                    className="flex items-center bg-[var(--surface-canvas)] border border-[var(--border-subtle)] rounded p-0.5 gap-0.5"
-                  >
-                    {(
-                      [
-                        { id: 'split', label: 'Split 2D+3D', shortLabel: 'Split' },
-                        { id: '2d', label: '2D Only', shortLabel: '2D' },
-                        { id: '3d', label: '3D Only', shortLabel: '3D' },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        aria-pressed={splitMode === m.id}
-                        onClick={() => setSplitMode(m.id)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
-                          splitMode === m.id
-                            ? 'bg-cyan-500/20 text-cyan-200'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <span className="hidden sm:inline">{m.label}</span>
-                        <span className="sm:hidden">{m.shortLabel}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setMobileDrawer('right')}
-                    className="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--surface-elevated)] text-amber-200 border border-[var(--border-strong)] text-[10px] font-mono-telemetry cursor-pointer"
-                  >
-                    <ShieldAlert className="w-3 h-3" />
-                    <span>
-                      {report.criticalCount}C/{report.warningCount}W
-                    </span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawer('right')}
+                  className="pointer-events-auto frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)] cursor-pointer"
+                >
+                  <ShieldAlert className="w-3 h-3 text-amber-600" />
+                  <span>{report.score}/100</span>
+                </button>
               </div>
 
-              <div className="flex-1 flex flex-col min-h-0">
-                {splitMode !== '3d' && (
+              {viewportMode === '2d' ? (
+                <div className="flex-1 w-full h-full min-h-0 relative">
+                  <ErrorBoundary panelName="2D Blueprint Viewport">
+                    <Floorplan2D />
+                  </ErrorBoundary>
+
+                  {/* Idea C: Rounded Frosted-White Live 3D Picture-in-Picture Corner Card (~320x200px) */}
                   <div
-                    className={`${
-                      splitMode === 'split' ? 'h-[53%] border-b border-[var(--border-subtle)]' : 'h-full'
-                    } w-full min-h-0`}
+                    data-testid="pip-3d-card"
+                    className="hidden sm:block absolute bottom-3.5 right-3.5 z-20 w-[320px] h-[200px] rounded-2xl p-1.5 frosted-pill shadow-lg"
                   >
+                    <div className="w-full h-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-slate-900/5">
+                      <ErrorBoundary panelName="Live 3D Corner Preview">
+                        <Viewport3D pipMode />
+                      </ErrorBoundary>
+                    </div>
+                  </div>
+
+                  {/* Mobile Quick Expand 3D Pill (<640px) */}
+                  <button
+                    type="button"
+                    onClick={() => setViewportMode('3d')}
+                    className="sm:hidden absolute bottom-3 right-2.5 z-20 frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Maximize2 className="w-3 h-3 text-sky-700" />
+                    <span>Expand 3D</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex-1 flex flex-col min-h-0">
+                  <div className="h-[52%] w-full min-h-0 border-b border-[var(--border-subtle)]">
                     <ErrorBoundary panelName="2D Blueprint Viewport">
                       <Floorplan2D />
                     </ErrorBoundary>
                   </div>
-                )}
-                {splitMode !== '2d' && (
-                  <div
-                    className={`${splitMode === 'split' ? 'h-[47%]' : 'h-full'} w-full min-h-0`}
-                  >
-                    <ErrorBoundary panelName="3D WebGL Viewport">
+                  <div className="h-[48%] w-full min-h-0">
+                    <ErrorBoundary panelName="3D Cabin Viewport">
                       <Viewport3D />
                     </ErrorBoundary>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </main>
 
-            {/* Desktop Right Inspector Rail */}
+            {/* Desktop Collapsible Right Panel (~260px) */}
             <div className="hidden lg:flex h-full">
               <ErrorBoundary panelName="Engineering Inspector">
                 <EngineeringInspector />
