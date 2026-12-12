@@ -18,6 +18,7 @@ import {
   getHorizontalFootprintOverlapArea,
   getHullBounds,
   getRectOverlapArea,
+  getResolvedFootprint,
   getVerticalTransferShaft,
   isRectInsideHull,
   sanitizeMissionConfig,
@@ -30,6 +31,7 @@ import {
   runAStarMultiSourceTarget,
   SealedHazardRect,
 } from './egressAStar';
+import { evaluateMissionResources } from './resourcesEngine';
 
 export interface EvaluateHabitatOptions {
   sealedRects?: SealedHazardRect[];
@@ -177,7 +179,7 @@ function evaluateVentilationAirflow(
           openDoorCells,
           stagnantRisk,
           points: aStar.found
-            ? cellsToPoints(aStar.pathCells, grid.cols, fallbackEclss, occ)
+            ? cellsToPoints(aStar.pathCells, grid.cols, fallbackEclss, occ, grid.res)
             : [
                 {
                   x: Number((fallbackEclss.x + fallbackEclss.width / 2).toFixed(2)),
@@ -283,6 +285,7 @@ export function evaluateHabitat(
   const mission = sanitizeMissionConfig(rawMission);
   const { hull } = mission;
   const { deckHeight } = getHullBounds(hull);
+  const resolvedFootprint = getResolvedFootprint(hull);
 
   const violations: RuleViolation[] = [];
   const acousticPairs: AcousticPair[] = [];
@@ -290,6 +293,7 @@ export function evaluateHabitat(
 
   // 1. Hull Volume, Mass, Cost & NHV
   const hullMetrics = computeHullMetrics(mission, zones);
+  const resources = evaluateMissionResources(mission, zones);
   const innerVol = Math.max(0, hullMetrics.grossVolumeM3 - hullMetrics.structureVolumeM3);
   const deadSpaceFraction = hull.type === 'surface_dome' ? 0.14 : 0.1;
   const deadSpaceM3 = Number((innerVol * deadSpaceFraction).toFixed(1));
@@ -300,6 +304,24 @@ export function evaluateHabitat(
   const requiredNhvPerCrewM3 = getRequiredNhvPerCrew(mission.durationDays);
 
   let penalty = 0;
+
+  if (!resolvedFootprint.valid) {
+    penalty += 30;
+    violations.push({
+      id: 'geom-hull-invalid',
+      ruleCode: 'HAB-GEOM-100',
+      category: 'GEOMETRY',
+      severity: 'CRITICAL',
+      title: 'Invalid Outer Hull Footprint Geometry',
+      detail: resolvedFootprint.errors.join(' '),
+      metric: 'INVALID SHAPE',
+      requiredThreshold: 'Simple non-self-intersecting polygon with valid holes & usable area',
+      measuredValue: `${resolvedFootprint.errors.length} geometry error(s)`,
+      affectedZoneIds: [],
+      recommendation:
+        'Fix self-intersections, invalid internal holes, or excessive wall thickness in the Geometry panel.',
+    });
+  }
 
   if (nhvPerCrewM3 < requiredNhvPerCrewM3 * 0.85) {
     penalty += 18;
@@ -973,6 +995,10 @@ export function evaluateHabitat(
 
   return {
     score,
+    geometryValid: resolvedFootprint.valid,
+    geometryErrors: resolvedFootprint.errors,
+    grossFootprintAreaM2: hullMetrics.grossFootprintAreaM2,
+    usableFootprintAreaM2: hullMetrics.usableFootprintAreaM2,
     grossVolumeM3: hullMetrics.grossVolumeM3,
     structureVolumeM3: hullMetrics.structureVolumeM3,
     equipmentVolumeM3: hullMetrics.equipmentVolumeM3,
@@ -982,6 +1008,11 @@ export function evaluateHabitat(
     requiredNhvPerCrewM3,
     estimatedMassKg: hullMetrics.estimatedMassKg,
     estimatedLaunchCostM: hullMetrics.estimatedLaunchCostM,
+    consumablesMassBasis: hullMetrics.consumablesMassBasis,
+    ...(hullMetrics.conceptualLayoutNotice
+      ? { conceptualLayoutNotice: hullMetrics.conceptualLayoutNotice }
+      : {}),
+    resources,
     violations,
     criticalCount,
     warningCount,

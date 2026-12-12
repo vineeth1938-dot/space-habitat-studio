@@ -1,3 +1,4 @@
+import { ENGINEERING_REFERENCES, NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
 import {
   EvaluationReport,
   LayoutSnapshot,
@@ -10,7 +11,27 @@ import {
 export interface AuditExportPayload {
   schemaVersion: 'NASA-STD-3001-SHS-CARBON4-1.0';
   generatedAtUtc: string;
+  nonCertificationNotice: string;
   mission: MissionConfig;
+  footprintGeometry: {
+    footprintPreset: string;
+    grossFootprintAreaM2: number;
+    usableFootprintAreaM2: number;
+    holeCount: number;
+    deckHeightM: number;
+    wallThicknessM: number;
+    geometryValid: boolean;
+    geometryErrors: string[];
+  };
+  resourceEndurance: {
+    status: string;
+    assessed: boolean;
+    modeledSupportedDays: number;
+    missionDays: number;
+    limitingSubsystem: string;
+    carriedConsumablesMassKg: number;
+    consumablesMassBasis: string;
+  };
   readinessSummary: {
     score: number;
     criticalViolations: number;
@@ -41,6 +62,15 @@ export interface AuditExportPayload {
   };
   zones: ZoneNode[];
   diagnostics: EvaluationReport['violations'];
+  engineeringReferences: Array<{
+    id: string;
+    title: string;
+    organization: string;
+    kind: string;
+    parameter: string;
+    valueAndUnits: string;
+    url?: string;
+  }>;
   snapshotsIncluded: Array<{
     name: string;
     score: number;
@@ -60,7 +90,29 @@ export function buildAuditJsonPayload(
   return {
     schemaVersion: 'NASA-STD-3001-SHS-CARBON4-1.0',
     generatedAtUtc: new Date().toISOString(),
+    nonCertificationNotice: NON_CERTIFICATION_NOTICE,
     mission,
+    footprintGeometry: {
+      footprintPreset: mission.hull.footprintPreset ?? 'legacy_hull',
+      grossFootprintAreaM2: report.grossFootprintAreaM2,
+      usableFootprintAreaM2: report.usableFootprintAreaM2,
+      holeCount: mission.hull.holes?.length ?? 0,
+      deckHeightM: Number(
+        (mission.hull.deckHeight ?? (mission.hull.totalHeight ?? mission.hull.decks * 2.5) / Math.max(1, mission.hull.decks)).toFixed(2)
+      ),
+      wallThicknessM: mission.hull.wallThickness,
+      geometryValid: report.geometryValid,
+      geometryErrors: report.geometryErrors,
+    },
+    resourceEndurance: {
+      status: report.resources.status,
+      assessed: report.resources.assessed,
+      modeledSupportedDays: report.resources.modeledSupportedDays,
+      missionDays: report.resources.missionDays,
+      limitingSubsystem: report.resources.limitingSubsystem,
+      carriedConsumablesMassKg: report.resources.carriedConsumablesMassKg,
+      consumablesMassBasis: report.resources.consumablesMassBasis,
+    },
     readinessSummary: {
       score: report.score,
       criticalViolations: report.criticalCount,
@@ -91,6 +143,15 @@ export function buildAuditJsonPayload(
     },
     zones,
     diagnostics: report.violations,
+    engineeringReferences: ENGINEERING_REFERENCES.map((r) => ({
+      id: r.id,
+      title: r.title,
+      organization: r.organization,
+      kind: r.kind,
+      parameter: r.parameter,
+      valueAndUnits: r.valueAndUnits,
+      url: r.url,
+    })),
     snapshotsIncluded: snapshots.map((s) => ({
       name: s.name,
       score: s.report.score,
@@ -109,7 +170,29 @@ function escapeHtml(text: string): string {
 }
 
 export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
-  const { mission, readinessSummary: rs, solarStormVerification: sp, zones, diagnostics } = payload;
+  const {
+    mission,
+    footprintGeometry: fg,
+    resourceEndurance: re,
+    readinessSummary: rs,
+    solarStormVerification: sp,
+    zones,
+    diagnostics,
+    engineeringReferences,
+    nonCertificationNotice,
+  } = payload;
+
+  const refRows = engineeringReferences
+    .map(
+      (r) => `
+      <tr>
+        <td><strong>${escapeHtml(r.title)}</strong></td>
+        <td class="mono">${escapeHtml(r.organization)} (${escapeHtml(r.kind)})</td>
+        <td>${escapeHtml(r.parameter)}</td>
+        <td class="mono">${escapeHtml(r.valueAndUnits)}</td>
+      </tr>`
+    )
+    .join('');
 
   const diagRows = diagnostics
     .map(
@@ -166,17 +249,42 @@ export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
 <body>
   <h1>SPACE HABITAT STUDIO — NASA-STD-3001 ENGINEERING VERIFICATION REPORT</h1>
   <div class="meta">
-    Mission: ${escapeHtml(mission.name)} | Crew: ${mission.crewSize} | Duration: ${mission.durationDays}d | Gravity: ${escapeHtml(mission.gravity)} | Hull: ${escapeHtml(mission.hull.type)} (${mission.hull.diameter}m × ${mission.hull.length}m, ${mission.hull.decks}D) | Generated: ${escapeHtml(payload.generatedAtUtc)}
+    Mission: ${escapeHtml(mission.name)} | Crew: ${mission.crewSize} | Duration: ${mission.durationDays}d | Gravity: ${escapeHtml(mission.gravity)} | Shape: ${escapeHtml(fg.footprintPreset)} (${fg.grossFootprintAreaM2.toFixed(1)}m² gross / ${fg.usableFootprintAreaM2.toFixed(1)}m² usable, ${mission.hull.decks}D @ ${fg.deckHeightM}m) | Generated: ${escapeHtml(payload.generatedAtUtc)}
+  </div>
+  <div class="meta" style="color:#475569;margin-top:-10px;">
+    <strong>Notice:</strong> ${escapeHtml(nonCertificationNotice)}
   </div>
 
   <div class="grid">
-    <div class="card"><div class="k">Readiness Score</div><div class="v">${rs.score} / 100</div></div>
+    <div class="card"><div class="k">Modeled Design Score</div><div class="v">${rs.score} / 100</div></div>
+    <div class="card"><div class="k">Resource Adequacy</div><div class="v">${escapeHtml(re.assessed ? `${re.modeledSupportedDays}/${re.missionDays}d (${re.status})` : 'Not Assessed')}</div></div>
     <div class="card"><div class="k">NHV / Crewmember</div><div class="v">${rs.nhvPerCrewM3} / ${rs.requiredNhvPerCrewM3} m³</div></div>
     <div class="card"><div class="k">Pressurized Mass &amp; Cost</div><div class="v">${(rs.estimatedMassKg / 1000).toFixed(1)} t ($${rs.estimatedLaunchCostUsdM}M)</div></div>
-    <div class="card"><div class="k">SPE Storm Verdict</div><div class="v">${escapeHtml(sp.verdict)} (${sp.shieldedDoseMsv} mSv)</div></div>
   </div>
 
-  <h2>1. Solar Particle Event &amp; Water-Wall Shielding Summary</h2>
+  <h2>1. Geometry &amp; Mission Resources Summary</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Footprint Preset</th>
+        <th>Usable / Gross Area</th>
+        <th>Wall &amp; Deck Height</th>
+        <th>Resource Status &amp; Limiting Factor</th>
+        <th>Carried Mass Basis</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="mono">${escapeHtml(fg.footprintPreset)} (${fg.holeCount} holes)</td>
+        <td class="mono">${fg.usableFootprintAreaM2.toFixed(1)} / ${fg.grossFootprintAreaM2.toFixed(1)} m²</td>
+        <td class="mono">t=${fg.wallThicknessM}m • h=${fg.deckHeightM}m</td>
+        <td>${escapeHtml(re.status)} (${re.assessed ? `${re.modeledSupportedDays}d supported, limiting: ${re.limitingSubsystem}` : 'Not assessed'})</td>
+        <td class="mono">${escapeHtml(re.consumablesMassBasis)} (${re.carriedConsumablesMassKg.toFixed(1)} kg)</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>2. Solar Particle Event &amp; Water-Wall Shielding Summary</h2>
   <table>
     <thead>
       <tr>
@@ -193,12 +301,12 @@ export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
         <td class="mono">${escapeHtml(sp.xrayClass)} / ${sp.protonFluxPfu.toLocaleString()} pfu</td>
         <td class="mono">${sp.shieldingArealDensityGcm2} g/cm²</td>
         <td class="mono">+${sp.waterWallBonusGcm2} g/cm² (−${sp.doseReductionFromWaterWallMsv} mSv)</td>
-        <td class="mono">${sp.shieldedDoseMsv} mSv / ${sp.acuteLimitMsv} mSv</td>
+        <td class="mono">${sp.shieldedDoseMsv} mSv / ${sp.acuteLimitMsv} mSv (${escapeHtml(sp.verdict)})</td>
       </tr>
     </tbody>
   </table>
 
-  <h2>2. NASA-STD-3001 Rule Diagnostics (${rs.criticalViolations} Critical, ${rs.warnings} Warning, ${rs.passedChecks} Pass)</h2>
+  <h2>3. NASA-STD-3001 Rule Diagnostics (${rs.criticalViolations} Critical, ${rs.warnings} Warning, ${rs.passedChecks} Pass)</h2>
   <table>
     <thead>
       <tr><th>Status</th><th>Standard Ref</th><th>Engineering Finding</th><th>Measured Metric</th></tr>
@@ -206,12 +314,20 @@ export function buildPrintableAuditHtml(payload: AuditExportPayload): string {
     <tbody>${diagRows}</tbody>
   </table>
 
-  <h2>3. Pressurized Module Manifest (${zones.length} Placed Modules)</h2>
+  <h2>4. Pressurized Module Manifest (${zones.length} Placed Modules)</h2>
   <table>
     <thead>
       <tr><th>Module</th><th>Deck</th><th>Origin (X, Y)</th><th>Envelope (W×D×H)</th><th>Orient</th><th>Volume</th></tr>
     </thead>
     <tbody>${zoneRows || '<tr><td colspan="6">No modules placed.</td></tr>'}</tbody>
+  </table>
+
+  <h2>5. Engineering Reference Traceability (${engineeringReferences.length} Sources)</h2>
+  <table>
+    <thead>
+      <tr><th>Source</th><th>Basis</th><th>Parameter</th><th>Value / Units</th></tr>
+    </thead>
+    <tbody>${refRows}</tbody>
   </table>
 </body>
 </html>`;

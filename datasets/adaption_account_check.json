@@ -1,0 +1,406 @@
+{
+  "checkedAtUtc": "2026-12-12T08:23:29.889Z",
+  "baseUrl": "https://api.prod.adaptionlabs.ai",
+  "authenticated": true,
+  "hostedModels": {
+    "ok": true,
+    "models": [
+      "gemma-4-26b-a4b-it",
+      "gemma-4-31b-it",
+      "glm-5.3-flash",
+      "glm-5.2",
+      "qwen3.5-397b",
+      "qwen3.8-27b",
+      "nemotron-SEA-LION-v4.8-120b-a12b",
+      "qwen-SEA-LION-v5-397b-a17b-plus",
+      "deepseek-v4-flash",
+      "deepseek-v4.1-flash-1017"
+    ]
+  },
+  "trainingModels": {
+    "ok": true,
+    "models": [
+      {
+        "id": "google/gemma-3-4b-pt",
+        "display_name": "Gemma 3 4B PT",
+        "model_size": "4B",
+        "context_length": 131072,
+        "methods": [
+          "sft"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "google/gemma-4-31B-it",
+        "display_name": "Gemma 4 (31B Instruct)",
+        "model_size": "31B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "google/gemma-4-31B-it-VLM",
+        "display_name": "Gemma 4 (31B) VLM",
+        "model_size": "31B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "openai/gpt-oss-120b",
+        "display_name": "gpt-oss (120B)",
+        "model_size": "120B",
+        "context_length": 131072,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "openai/gpt-oss-20b",
+        "display_name": "gpt-oss (20B)",
+        "model_size": "20B",
+        "context_length": 131072,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "meta-llama/Llama-3.3-70B-Instruct-Reference",
+        "display_name": "Llama 3.3 (70B Instruct)",
+        "model_size": "70B",
+        "context_length": 131072,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "meta-llama/Llama-4-Scout-17B-16E-Instruct",
+        "display_name": "Llama 4 Scout (17B-16E Instruct)",
+        "model_size": "109B",
+        "context_length": 10485760,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "mistralai/Mixtral-8x7B-Instruct-v0.1",
+        "display_name": "Mixtral 8x7B Instruct (v0.1)",
+        "model_size": "46.7B",
+        "context_length": 32768,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16",
+        "display_name": "NVIDIA Nemotron 3 Nano Omni 30B A3B Reasoning BF16",
+        "model_size": "30B",
+        "context_length": 131072,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
+        "display_name": "NVIDIA Nemotron 3 Super 120B A12B BF16",
+        "model_size": "120B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "Qwen/Qwen3-4B-Base",
+        "display_name": "Qwen3 4B Base",
+        "model_size": "4B",
+        "context_length": 32768,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "Qwen/Qwen3.5-122B-A10B",
+        "display_name": "Qwen3.5 122B A10B",
+        "model_size": "122B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "Qwen/Qwen3.5-2B",
+        "display_name": "Qwen3.5 2B",
+        "model_size": "2B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "Qwen/Qwen3.5-4B",
+        "display_name": "Qwen3.5 4B",
+        "model_size": "4B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "Qwen/Qwen3.5-9B",
+        "display_name": "Qwen 3.5 (9B)",
+        "model_size": "9B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": false
+      },
+      {
+        "id": "Qwen/Qwen3.6-27B",
+        "display_name": "Qwen3.6 27B",
+        "model_size": "27B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora",
+          "full"
+        ],
+        "train_with_reasoning": true
+      },
+      {
+        "id": "Qwen/Qwen3.6-35B-A3B",
+        "display_name": "Qwen3.6 35B A3B",
+        "model_size": "35B",
+        "context_length": 262144,
+        "methods": [
+          "sft",
+          "dpo"
+        ],
+        "training_types": [
+          "lora"
+        ],
+        "train_with_reasoning": true
+      }
+    ]
+  },
+  "datasets": {
+    "ok": true,
+    "count": 0,
+    "items": {
+      "datasets": [
+        {
+          "dataset_id": "0cf493d8-2420-421e-bbc6-8bf146cda15b",
+          "name": "space-habitat-nasa3001-kb",
+          "status": "succeeded",
+          "created_at": "2026-12-12T05:56:47.011Z",
+          "updated_at": "2026-12-12T07:03:29.248Z",
+          "row_count": 22,
+          "configured_column_mapping": null,
+          "evaluation_summary": null,
+          "run_id": "passthrough-0cf493d8-2420-421e-bbc6-8bf146cda15b-1797055009586",
+          "progress": null,
+          "error_data": null,
+          "image_column_formats": null,
+          "kind": "uploaded",
+          "source_dataset_id": null
+        },
+        {
+          "dataset_id": "08049a4a-8965-4074-87a0-0579ca8d48c5",
+          "name": "space-habitat-sft-raw",
+          "status": "succeeded",
+          "created_at": "2026-12-12T05:45:57.388Z",
+          "updated_at": "2026-12-12T07:24:09.176Z",
+          "row_count": 1384,
+          "configured_column_mapping": null,
+          "evaluation_summary": null,
+          "run_id": "passthrough-08049a4a-8965-4074-87a0-0579ca8d48c5-1797054363909",
+          "progress": null,
+          "error_data": null,
+          "image_column_formats": null,
+          "kind": "uploaded",
+          "source_dataset_id": null
+        },
+        {
+          "dataset_id": "8825fd78-489d-438a-8b26-9a1769d4c7ce",
+          "name": "space_habitat_optimization",
+          "status": "succeeded",
+          "created_at": "2026-12-12T05:45:42.377Z",
+          "updated_at": "2026-12-12T07:29:17.137Z",
+          "row_count": 1384,
+          "configured_column_mapping": null,
+          "evaluation_summary": {
+            "grade_before": "B",
+            "grade_after": "A",
+            "score_before": 7,
+            "score_after": 9.8,
+            "improvement_percent": 40
+          },
+          "run_id": "dataset-c9626c91-ab24-4a9c-b6c5-0ebb49193cd2-1797054958480",
+          "progress": null,
+          "error_data": null,
+          "image_column_formats": null,
+          "kind": "uploaded",
+          "source_dataset_id": null
+        }
+      ],
+      "next_cursor": null
+    }
+  },
+  "autoScientistRuns": {
+    "ok": true,
+    "data": {
+      "runs": [
+        {
+          "id": "7d4bc71b-ed5f-4750-a001-e1f20c6b591e",
+          "dataset_id": "08049a4a-8965-4074-87a0-0579ca8d48c5",
+          "model": "Qwen/Qwen3.5-4B",
+          "status": "succeeded",
+          "created_at": "2026-12-12T07:35:36.429Z",
+          "completed_at": "2026-12-12T07:58:00.521Z",
+          "iterations_completed": 1,
+          "max_iterations": 1,
+          "target_win_rate": 0.75,
+          "best_win_rate": 0.0326,
+          "training_method": "instruction",
+          "alignment_dpo_fraction": null,
+          "best_hyperparams": {
+            "lora_r": 16,
+            "n_epochs": 1,
+            "batch_size": "max",
+            "lora_alpha": 32,
+            "lora_dropout": 0,
+            "min_lr_ratio": 0.1,
+            "warmup_ratio": 0.03,
+            "weight_decay": 0,
+            "learning_rate": 5e-05,
+            "max_grad_norm": 1,
+            "train_on_inputs": false,
+            "lr_scheduler_type": "cosine",
+            "scheduler_num_cycles": 0.5,
+            "lora_trainable_modules": "k_proj,up_proj,o_proj,q_proj,down_proj,v_proj,gate_proj",
+            "training_type": "lora"
+          },
+          "column_mapping": {
+            "prompt": "original_prompt",
+            "completion": "original_completion"
+          },
+          "warm_start": null,
+          "download_available": true,
+          "error": null
+        }
+      ],
+      "next_cursor": null
+    }
+  },
+  "creditEstimateProbe": {
+    "ok": true,
+    "available_credits": 1247.866542,
+    "estimated_credits_for_100_invent_rows": 10,
+    "sufficient_credits": null,
+    "rawProbe": {
+      "estimate": true,
+      "rows": 100,
+      "name": "credit-balance-probe",
+      "training_type": "instruction_dataset",
+      "domains": [
+        "science"
+      ],
+      "subdomains": [
+        "science.aerospace_engineering",
+        "science.astronomy_space"
+      ],
+      "id": null,
+      "status": null,
+      "created_at": null,
+      "dataset_description": null,
+      "constraints": null,
+      "constraints_status": null,
+      "estimated_credits": 10,
+      "available_credits": 1247.866542
+    }
+  }
+}

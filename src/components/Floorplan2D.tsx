@@ -1,30 +1,39 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Copy,
   Lock,
   Maximize2,
+  PenTool,
+  Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
   Route,
   Trash2,
+  Undo2,
   Unlock,
   Wind,
+  X,
   XCircle,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { EvaluationReport, MissionConfig, ZoneNode, ZoneType } from '../types/habitat';
+import { EvaluationReport, MissionConfig, Point2D, ZoneNode, ZoneType } from '../types/habitat';
 import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import {
   clampZoneToHull,
   getHullBounds,
   getHullCornerRadius,
   getRectOverlapArea,
+  getResolvedFootprint,
   getVerticalTransferShaft,
   isPointInsideHull,
+  isRectInsideHull,
   snapToGrid,
 } from '../engine/hullMath';
+import { buildSvgPath, validateAndOffsetFootprint } from '../engine/polygonGeometry';
 import { evaluateCrewScheduleAtHour } from '../engine/crewSchedule';
 import {
   formatDeckLabel,
@@ -73,6 +82,13 @@ type InteractionState =
       origW: number;
       origH: number;
       recorded: boolean;
+    }
+  | {
+      mode: 'outline_vertex';
+      pointerId: number;
+      kind: 'outer' | 'hole';
+      holeIdx: number;
+      vertexIdx: number;
     };
 
 const PX_PER_M = 56;
@@ -194,6 +210,14 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const { hull } = mission;
   const { width: hullW, depth: hullD, wall } = getHullBounds(hull);
   const cornerR = getHullCornerRadius(hull);
+  const resolvedFootprint = useMemo(() => getResolvedFootprint(hull), [hull]);
+  const isPlanarCustom =
+    (hull.footprintPreset !== undefined && hull.footprintPreset !== 'legacy_hull') ||
+    resolvedFootprint.holes.length > 0;
+  const previewFootprint = useMemo(
+    () => (store.pendingHullPreview ? getResolvedFootprint(store.pendingHullPreview.proposedHull) : null),
+    [store.pendingHullPreview]
+  );
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -205,6 +229,12 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     y: number;
     width: number;
     height: number;
+  } | null>(null);
+  const [vertexDragPreview, setVertexDragPreview] = useState<{
+    kind: 'outer' | 'hole';
+    holeIdx: number;
+    vertexIdx: number;
+    pt: Point2D;
   } | null>(null);
   const [crewEyePose, setCrewEyePose] = useState<CrewEyePoseEvent | null>(null);
 
@@ -226,10 +256,79 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const panRef = useRef(pan);
   const interactionRef = useRef(interaction);
   const dragPreviewRef = useRef(dragPreview);
+  const vertexDragPreviewRef = useRef(vertexDragPreview);
   zoomRef.current = zoom;
   panRef.current = pan;
   interactionRef.current = interaction;
   dragPreviewRef.current = dragPreview;
+  vertexDragPreviewRef.current = vertexDragPreview;
+
+  const editorOuter = useMemo(() => {
+    if (!store.outlineEditor.active) return resolvedFootprint.outer;
+    return store.outlineEditor.outer.map((v, i) =>
+      vertexDragPreview?.kind === 'outer' && vertexDragPreview.vertexIdx === i
+        ? vertexDragPreview.pt
+        : v
+    );
+  }, [store.outlineEditor.active, store.outlineEditor.outer, resolvedFootprint.outer, vertexDragPreview]);
+
+  const editorHoles = useMemo(() => {
+    if (!store.outlineEditor.active) return resolvedFootprint.holes;
+    return store.outlineEditor.holes.map((h, hi) =>
+      h.map((v, vi) =>
+        vertexDragPreview?.kind === 'hole' &&
+        vertexDragPreview.holeIdx === hi &&
+        vertexDragPreview.vertexIdx === vi
+          ? vertexDragPreview.pt
+          : v
+      )
+    );
+  }, [store.outlineEditor.active, store.outlineEditor.holes, resolvedFootprint.holes, vertexDragPreview]);
+
+  const editorValidation = useMemo(() => {
+    if (!store.outlineEditor.active) return null;
+    return validateAndOffsetFootprint(
+      editorOuter,
+      editorHoles,
+      hull.wallThickness,
+      'custom_polygon',
+      true
+    );
+  }, [store.outlineEditor.active, editorOuter, editorHoles, hull.wallThickness]);
+
+  useEffect(() => {
+    if (!store.outlineEditor.active || readonly || compact) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const st = useHabitatStore.getState();
+      if (!st.outlineEditor.active) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        st.closeOutlineEditor();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (
+          (st.outlineEditor.mode === 'draw_outer' || st.outlineEditor.mode === 'draw_hole') &&
+          st.outlineEditor.draftPoints.length >= 3
+        ) {
+          st.finishOutlineDraftPolygon();
+        } else if (st.outlineEditor.mode === 'edit_vertices' || st.outlineEditor.mode === 'edit_holes') {
+          st.applyOutlineEditor();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) st.redoOutlineEdit();
+        else if (st.outlineEditor.draftPoints.length > 0) st.undoOutlineDraftPoint();
+        else st.undoOutlineEdit();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        st.redoOutlineEdit();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [store.outlineEditor.active, readonly, compact]);
 
   // Generous architectural drafting padding around the hull
   const padM = compact ? 0.9 : 1.7;
@@ -404,6 +503,28 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
           interactionRef.current = updated;
           setInteraction(updated);
         }
+        return;
+      }
+
+      if (active.mode === 'outline_vertex') {
+        const pt = clientToMeters(e.clientX, e.clientY);
+        const st = useHabitatStore.getState();
+        const snapM = st.outlineEditor.gridSnapM;
+        const snapped =
+          snapM > 0
+            ? {
+                x: Number((Math.round(pt.x / snapM) * snapM).toFixed(3)),
+                y: Number((Math.round(pt.y / snapM) * snapM).toFixed(3)),
+              }
+            : { x: Number(pt.x.toFixed(3)), y: Number(pt.y.toFixed(3)) };
+        const nextV = {
+          kind: active.kind,
+          holeIdx: active.holeIdx,
+          vertexIdx: active.vertexIdx,
+          pt: snapped,
+        };
+        vertexDragPreviewRef.current = nextV;
+        setVertexDragPreview(nextV);
       }
     };
 
@@ -429,6 +550,22 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         setDragPreview(null);
       }
 
+      const pendingVertex = vertexDragPreviewRef.current;
+      if (pendingVertex && e?.type !== 'pointercancel') {
+        useHabitatStore
+          .getState()
+          .moveOutlineVertex(
+            pendingVertex.kind,
+            pendingVertex.holeIdx,
+            pendingVertex.vertexIdx,
+            pendingVertex.pt
+          );
+      }
+      if (pendingVertex) {
+        vertexDragPreviewRef.current = null;
+        setVertexDragPreview(null);
+      }
+
       // Left-click without drag on empty walkable interior floor drops Coral "B (Destination)" pin
       if (
         e &&
@@ -436,7 +573,8 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         active &&
         active.mode === 'pan' &&
         !active.dragged &&
-        !compact
+        !compact &&
+        !useHabitatStore.getState().outlineEditor.active
       ) {
         const pt = clientToMeters(e.clientX, e.clientY);
         const st = useHabitatStore.getState();
@@ -456,6 +594,8 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     const onWindowBlur = () => {
       dragPreviewRef.current = null;
       setDragPreview(null);
+      vertexDragPreviewRef.current = null;
+      setVertexDragPreview(null);
       interactionRef.current = null;
       setInteraction(null);
     };
@@ -483,14 +623,27 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
 
   const handleBackgroundPointerDown = (e: React.PointerEvent) => {
     if (readonly) return;
-    if (e.button === 2 && !compact) {
+    const oe = store.outlineEditor;
+    if (
+      oe.active &&
+      !compact &&
+      !e.altKey &&
+      (e.pointerType !== 'mouse' || e.button === 0) &&
+      (oe.mode === 'draw_outer' || oe.mode === 'draw_hole')
+    ) {
+      e.stopPropagation();
+      const pt = clientToMeters(e.clientX, e.clientY);
+      store.addOutlineDraftVertex(pt);
+      return;
+    }
+    if (e.button === 2 && !compact && !oe.active) {
       const pt = clientToMeters(e.clientX, e.clientY);
       if (isPointInsideHull(pt.x, pt.y, hull)) {
         store.setWalkPointA(pt.x, pt.y);
       }
       return;
     }
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
     store.selectZone(null);
     const next: InteractionState = {
       mode: 'pan',
@@ -509,6 +662,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const handleContextMenu = (e: React.MouseEvent) => {
     if (readonly || compact) return;
     e.preventDefault();
+    if (store.outlineEditor.active) return;
     const pt = clientToMeters(e.clientX, e.clientY);
     if (isPointInsideHull(pt.x, pt.y, hull)) {
       store.setWalkPointA(pt.x, pt.y);
@@ -725,6 +879,17 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
             <line x1="0" y1="0" x2="0" y2="10" stroke="#E11D48" strokeWidth="3.2" strokeOpacity="0.65" />
           </pattern>
 
+          <pattern
+            id={`hole-hatch-${uid}`}
+            width="12"
+            height="12"
+            patternTransform="rotate(45 0 0)"
+            patternUnits="userSpaceOnUse"
+          >
+            <rect width="12" height="12" fill="#E2E8F0" fillOpacity="0.72" />
+            <line x1="0" y1="0" x2="0" y2="12" stroke="#94A3B8" strokeWidth="2.2" strokeOpacity="0.55" />
+          </pattern>
+
           {deckZones.map((z) => (
             <clipPath key={`clip-${z.id}`} id={`clip-${uid}-${z.id}`}>
               <rect
@@ -748,7 +913,57 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         />
 
         {/* Pressure Hull Outer Composite Shell & Clean White Cabin Floor */}
-        {hull.type === 'surface_dome' ? (
+        {isPlanarCustom ? (
+          <g filter={`url(#hull-shadow-${uid})`}>
+            <path
+              d={buildSvgPath(resolvedFootprint.outer, resolvedFootprint.holes, toPx)}
+              fillRule="evenodd"
+              fill="#DCE5F0"
+              stroke={hull.type === 'inflatable' ? '#7C3AED' : '#64748B'}
+              strokeWidth="2.5"
+              strokeLinejoin="round"
+            />
+            {resolvedFootprint.usableOuter.length >= 3 && (
+              <path
+                d={buildSvgPath(resolvedFootprint.usableOuter, resolvedFootprint.usableHoles, toPx)}
+                fillRule="evenodd"
+                fill="#F9FBFD"
+                stroke="#94A3B8"
+                strokeWidth="1.2"
+                strokeDasharray="6 4"
+                strokeLinejoin="round"
+              />
+            )}
+            {resolvedFootprint.holes.map((hole, hIdx) => {
+              const hx = hole.reduce((acc, p) => acc + p.x, 0) / Math.max(1, hole.length);
+              const hy = hole.reduce((acc, p) => acc + p.y, 0) / Math.max(1, hole.length);
+              const pts = hole.map((p) => `${toPx(p.x)},${toPx(p.y)}`).join(' ');
+              return (
+                <g key={`hole-${hIdx}`} pointerEvents="none">
+                  <polygon
+                    points={pts}
+                    fill={`url(#hole-hatch-${uid})`}
+                    stroke="#64748B"
+                    strokeWidth="1.4"
+                  />
+                  {!compact && (
+                    <text
+                      x={toPx(hx)}
+                      y={toPx(hy) + 3}
+                      textAnchor="middle"
+                      fill="#475569"
+                      fontSize="9"
+                      fontWeight="700"
+                      className="font-mono-telemetry"
+                    >
+                      EXCLUDED
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        ) : hull.type === 'surface_dome' ? (
           <g filter={`url(#hull-shadow-${uid})`}>
             <circle
               cx={toPx(hullW / 2)}
@@ -793,6 +1008,31 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
               strokeWidth="1.2"
               strokeDasharray="6 4"
             />
+          </g>
+        )}
+
+        {/* Non-Destructive Pending Hull Preview Dashed Outline */}
+        {!readonly && !compact && previewFootprint && (
+          <g pointerEvents="none">
+            <path
+              d={buildSvgPath(previewFootprint.outer, previewFootprint.holes, toPx)}
+              fillRule="evenodd"
+              fill="#0284C7"
+              fillOpacity="0.07"
+              stroke="#0284C7"
+              strokeWidth="2.2"
+              strokeDasharray="7 4"
+            />
+            {previewFootprint.usableOuter.length >= 3 && (
+              <path
+                d={buildSvgPath(previewFootprint.usableOuter, previewFootprint.usableHoles, toPx)}
+                fillRule="evenodd"
+                fill="none"
+                stroke="#0EA5E9"
+                strokeWidth="1.2"
+                strokeDasharray="4 4"
+              />
+            )}
           </g>
         )}
 
@@ -1050,8 +1290,12 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
           const wPx = z.width * PX_PER_M;
           const hPx = z.height * PX_PER_M;
 
+          const isPreviewInvalid =
+            !readonly && Boolean(store.pendingHullPreview?.invalidZoneIds.includes(z.id));
+          const isOutsideCurrentHull = !isRectInsideHull(z.x, z.y, z.width, z.height, hull);
+
           const strokeColor =
-            isBeingDragged && dragCollides
+            (isBeingDragged && dragCollides) || isPreviewInvalid || isOutsideCurrentHull
               ? '#E11D48'
               : isSelected
                 ? '#0284C7'
@@ -1633,10 +1877,397 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
             <circle cx="3" cy="0" r="1.8" fill="#FFFFFF" />
           </g>
         )}
+        {/* Interactive Custom Outline & Exclusion Hole Editor Overlay */}
+        {store.outlineEditor.active && !readonly && !compact && (
+          <g>
+            {/* Preview Offset Outer & Usable Footprints */}
+            {editorOuter.length >= 3 && (
+              <path
+                d={buildSvgPath(editorOuter, editorHoles, toPx)}
+                fillRule="evenodd"
+                fill={editorValidation?.valid ? '#0EA5E9' : '#F43F5E'}
+                fillOpacity="0.08"
+                stroke={editorValidation?.valid ? '#0284C7' : '#E11D48'}
+                strokeWidth="2.2"
+                strokeDasharray="6 3"
+              />
+            )}
+            {editorValidation && editorValidation.usableOuter.length >= 3 && (
+              <path
+                d={buildSvgPath(editorValidation.usableOuter, editorValidation.usableHoles, toPx)}
+                fillRule="evenodd"
+                fill="none"
+                stroke="#0F766E"
+                strokeWidth="1.2"
+                strokeDasharray="3 3"
+              />
+            )}
+
+            {/* Editable Rings (Outer + Holes) in edit modes */}
+            {(store.outlineEditor.mode === 'edit_vertices' ||
+              store.outlineEditor.mode === 'edit_holes') && (
+              <g>
+                {[
+                  { kind: 'outer' as const, holeIdx: -1, ring: editorOuter },
+                  ...editorHoles.map((ring, hi) => ({
+                    kind: 'hole' as const,
+                    holeIdx: hi,
+                    ring,
+                  })),
+                ].map(({ kind, holeIdx, ring }) =>
+                  ring.map((pt, vi) => {
+                    const nextPt = ring[(vi + 1) % ring.length];
+                    const midX = (pt.x + nextPt.x) / 2;
+                    const midY = (pt.y + nextPt.y) / 2;
+                    const segLen = Math.hypot(nextPt.x - pt.x, nextPt.y - pt.y);
+                    const strokeAccent = kind === 'outer' ? '#0284C7' : '#D97706';
+                    return (
+                      <g key={`${kind}-${holeIdx}-${vi}`}>
+                        {/* Edge Segment Length Label */}
+                        {segLen >= 0.35 && (
+                          <g
+                            pointerEvents="none"
+                            transform={`translate(${toPx(midX)}, ${toPx(midY) - 10})`}
+                          >
+                            <rect
+                              x="-16"
+                              y="-7"
+                              width="32"
+                              height="12"
+                              rx="3"
+                              fill="#FFFFFF"
+                              fillOpacity="0.9"
+                              stroke="#CBD5E1"
+                              strokeWidth="0.6"
+                            />
+                            <text
+                              y="2"
+                              textAnchor="middle"
+                              fill="#0F172A"
+                              fontSize="8"
+                              fontWeight="700"
+                              className="font-mono-telemetry"
+                            >
+                              {segLen.toFixed(2)}m
+                            </text>
+                          </g>
+                        )}
+
+                        {/* Midpoint "+" Insert Vertex Handle */}
+                        <circle
+                          cx={toPx(midX)}
+                          cy={toPx(midY)}
+                          r="5"
+                          fill="#FFFFFF"
+                          stroke={strokeAccent}
+                          strokeWidth="1.2"
+                          className="cursor-pointer opacity-80 hover:opacity-100"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            store.insertOutlineVertex(kind, holeIdx, vi, { x: midX, y: midY });
+                          }}
+                        />
+
+                        {/* Draggable Vertex Handle (Right-Click deletes vertex if > 3) */}
+                        <circle
+                          cx={toPx(pt.x)}
+                          cy={toPx(pt.y)}
+                          r="7"
+                          fill={strokeAccent}
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
+                          className="cursor-grab active:cursor-grabbing"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            if (e.button === 2) {
+                              store.deleteOutlineVertex(kind, holeIdx, vi);
+                              return;
+                            }
+                            const next: InteractionState = {
+                              mode: 'outline_vertex',
+                              pointerId: e.pointerId,
+                              kind,
+                              holeIdx,
+                              vertexIdx: vi,
+                            };
+                            interactionRef.current = next;
+                            setInteraction(next);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            store.deleteOutlineVertex(kind, holeIdx, vi);
+                          }}
+                        />
+                      </g>
+                    );
+                  })
+                )}
+              </g>
+            )}
+
+            {/* Freehand Click-to-Place Draft Polygon Points (Draw Outer / Draw Hole) */}
+            {(store.outlineEditor.mode === 'draw_outer' ||
+              store.outlineEditor.mode === 'draw_hole') &&
+              store.outlineEditor.draftPoints.length > 0 && (
+                <g>
+                  <polyline
+                    points={store.outlineEditor.draftPoints
+                      .map((p) => `${toPx(p.x)},${toPx(p.y)}`)
+                      .join(' ')}
+                    fill="none"
+                    stroke={store.outlineEditor.mode === 'draw_hole' ? '#D97706' : '#0284C7'}
+                    strokeWidth="2.5"
+                    strokeLinejoin="round"
+                  />
+                  {store.outlineEditor.draftPoints.length >= 3 && (
+                    <line
+                      x1={toPx(
+                        store.outlineEditor.draftPoints[store.outlineEditor.draftPoints.length - 1].x
+                      )}
+                      y1={toPx(
+                        store.outlineEditor.draftPoints[store.outlineEditor.draftPoints.length - 1].y
+                      )}
+                      x2={toPx(store.outlineEditor.draftPoints[0].x)}
+                      y2={toPx(store.outlineEditor.draftPoints[0].y)}
+                      stroke={store.outlineEditor.mode === 'draw_hole' ? '#D97706' : '#0284C7'}
+                      strokeWidth="1.6"
+                      strokeDasharray="4 4"
+                    />
+                  )}
+                  {store.outlineEditor.draftPoints.map((pt, idx) => {
+                    const prev =
+                      idx > 0 ? store.outlineEditor.draftPoints[idx - 1] : null;
+                    const len = prev ? Math.hypot(pt.x - prev.x, pt.y - prev.y) : 0;
+                    const isCloseTarget = idx === 0 && store.outlineEditor.draftPoints.length >= 3;
+                    return (
+                      <g key={`draft-${idx}`}>
+                        {prev && len >= 0.25 && (
+                          <text
+                            x={toPx((prev.x + pt.x) / 2)}
+                            y={toPx((prev.y + pt.y) / 2) - 6}
+                            textAnchor="middle"
+                            fill="#0F172A"
+                            fontSize="8.5"
+                            fontWeight="700"
+                            className="font-mono-telemetry"
+                            pointerEvents="none"
+                          >
+                            {len.toFixed(2)}m
+                          </text>
+                        )}
+                        <circle
+                          cx={toPx(pt.x)}
+                          cy={toPx(pt.y)}
+                          r={isCloseTarget ? 9 : 6}
+                          fill={isCloseTarget ? '#10B981' : '#0284C7'}
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
+                          className={isCloseTarget ? 'cursor-pointer' : 'pointer-events-none'}
+                          onPointerDown={(e) => {
+                            if (!isCloseTarget) return;
+                            e.stopPropagation();
+                            store.finishOutlineDraftPolygon();
+                          }}
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              )}
+          </g>
+        )}
       </svg>
 
+      {/* Non-Destructive Pending Hull Preview Action Pill */}
+      {!compact && !readonly && store.pendingHullPreview && (
+        <div
+          role="dialog"
+          aria-label="Preview Hull Boundary Changes"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 frosted-pill rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 text-xs shadow-lg max-w-[94vw] border-sky-400 bg-white/95"
+        >
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-900">
+              Boundary Change Preview ({store.pendingHullPreview.invalidZoneIds.length} zone
+              {store.pendingHullPreview.invalidZoneIds.length === 1 ? '' : 's'} affected
+              {store.pendingHullPreview.lockedInvalidZoneIds.length > 0
+                ? `, ${store.pendingHullPreview.lockedInvalidZoneIds.length} locked`
+                : ''}
+              )
+            </div>
+            <div className="text-[10.5px] font-mono-telemetry text-[var(--text-secondary)]">
+              Usable Area: {store.pendingHullPreview.beforeAreaM2.toFixed(1)} →{' '}
+              {store.pendingHullPreview.afterAreaM2.toFixed(1)} m² • Locked rooms stay fixed
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            <button
+              type="button"
+              onClick={store.cancelHullPreview}
+              className="px-2.5 py-1 rounded-full bg-white hover:bg-slate-100 border border-[var(--border-subtle)] text-[11px] font-medium cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => store.confirmHullChange('relocate_unlocked')}
+              className="px-2.5 py-1 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Relocate Unlocked
+            </button>
+            <button
+              type="button"
+              onClick={() => store.confirmHullChange('keep_flagged')}
+              className="px-2.5 py-1 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Keep &amp; Flag
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Custom Outline Editor Toolbar */}
+      {!compact && !readonly && store.outlineEditor.active && (
+        <div
+          role="region"
+          aria-label="Custom Outline Editor Controls"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 frosted-pill rounded-2xl px-3 py-2 flex flex-wrap items-center gap-1.5 text-xs shadow-lg max-w-[95vw] bg-white/95 border-sky-400"
+        >
+          <span className="font-semibold text-sky-900 inline-flex items-center gap-1 pr-1">
+            <PenTool className="w-3.5 h-3.5" />
+            Outline Editor
+          </span>
+
+          <button
+            type="button"
+            onClick={() => store.setOutlineEditorMode('draw_outer')}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer ${
+              store.outlineEditor.mode === 'draw_outer'
+                ? 'bg-sky-600 text-white font-semibold'
+                : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]'
+            }`}
+          >
+            Draw Outer
+          </button>
+          <button
+            type="button"
+            onClick={() => store.setOutlineEditorMode('edit_vertices')}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer ${
+              store.outlineEditor.mode === 'edit_vertices' ||
+              store.outlineEditor.mode === 'edit_holes'
+                ? 'bg-sky-600 text-white font-semibold'
+                : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]'
+            }`}
+          >
+            Edit Vertices
+          </button>
+          <button
+            type="button"
+            onClick={() => store.setOutlineEditorMode('draw_hole')}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer ${
+              store.outlineEditor.mode === 'draw_hole'
+                ? 'bg-amber-600 text-white font-semibold'
+                : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]'
+            }`}
+          >
+            + Add Hole
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              store.setOutlineGridSnap(store.outlineEditor.gridSnapM > 0 ? 0 : 0.25)
+            }
+            className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono-telemetry border cursor-pointer ${
+              store.outlineEditor.gridSnapM > 0
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-white border-[var(--border-subtle)] text-[var(--text-muted)]'
+            }`}
+          >
+            Snap {store.outlineEditor.gridSnapM > 0 ? `${store.outlineEditor.gridSnapM}m` : 'Off'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              store.outlineEditor.draftPoints.length > 0
+                ? store.undoOutlineDraftPoint()
+                : store.undoOutlineEdit()
+            }
+            disabled={
+              store.outlineEditor.draftPoints.length === 0 &&
+              store.outlineEditor.past.length === 0
+            }
+            aria-label="Undo Outline Edit"
+            className="p-1 rounded-full bg-white border border-[var(--border-subtle)] disabled:opacity-35 cursor-pointer"
+          >
+            <Undo2 className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={store.redoOutlineEdit}
+            disabled={store.outlineEditor.future.length === 0}
+            aria-label="Redo Outline Edit"
+            className="p-1 rounded-full bg-white border border-[var(--border-subtle)] disabled:opacity-35 cursor-pointer"
+          >
+            <Redo2 className="w-3 h-3" />
+          </button>
+
+          {editorValidation && (
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono-telemetry ${
+                editorValidation.valid
+                  ? 'bg-emerald-50 text-emerald-800'
+                  : 'bg-rose-50 text-rose-800 font-semibold'
+              }`}
+              title={editorValidation.errors.join('; ')}
+            >
+              {editorValidation.valid
+                ? `Area ${editorValidation.grossFootprintAreaM2.toFixed(1)}m² (Usable ${editorValidation.usableFootprintAreaM2.toFixed(1)}m²)`
+                : editorValidation.errors[0] || 'Invalid outline'}
+            </span>
+          )}
+
+          {(store.outlineEditor.mode === 'draw_outer' ||
+            store.outlineEditor.mode === 'draw_hole') && (
+            <button
+              type="button"
+              disabled={store.outlineEditor.draftPoints.length < 3}
+              onClick={store.finishOutlineDraftPolygon}
+              className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Check className="w-3 h-3" /> Close Polygon ({store.outlineEditor.draftPoints.length})
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={!editorValidation?.valid}
+            onClick={store.applyOutlineEditor}
+            className="px-2.5 py-1 rounded-full bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3 h-3" /> Apply Outline
+          </button>
+          <button
+            type="button"
+            onClick={store.closeOutlineEditor}
+            className="p-1 rounded-full bg-white hover:bg-rose-50 text-rose-700 border border-[var(--border-subtle)] cursor-pointer"
+            aria-label="Cancel Outline Editor"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Subtle Top-Left A/B Pin Interaction Hint */}
-      {!selectedZone && hull.decks <= 1 && !readonly && !compact && (
+      {!selectedZone &&
+        hull.decks <= 1 &&
+        !readonly &&
+        !compact &&
+        !store.outlineEditor.active &&
+        !store.pendingHullPreview && (
         <div className="hidden xl:inline-flex absolute top-3 left-3 z-10 frosted-pill rounded-full px-2.5 py-1 items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)] pointer-events-none">
           <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-emerald-600 text-white text-[8.5px] font-bold font-mono-telemetry">
             A
@@ -1651,7 +2282,11 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
       )}
 
       {/* Multi-Deck 2D Canvas Header Switcher ("Deck 1 (Lower) | Deck 2 (Mid) | Deck 3 (Upper)") */}
-      {hull.decks > 1 && !readonly && !compact && (
+      {hull.decks > 1 &&
+        !readonly &&
+        !compact &&
+        !store.outlineEditor.active &&
+        !store.pendingHullPreview && (
         <div
           role="tablist"
           aria-label="2D Habitat Deck Switcher"
@@ -1691,7 +2326,13 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
       {selectedZone && selectedCat && !readonly && !compact && (
         <div
           className={`absolute ${
-            hull.decks > 1 ? 'top-24 lg:top-13' : 'top-12 lg:top-3'
+            store.activeDrill !== 'none'
+              ? hull.decks > 1
+                ? 'top-28 lg:top-20'
+                : 'top-24 lg:top-17'
+              : hull.decks > 1
+                ? 'top-24 lg:top-13'
+                : 'top-12 lg:top-3'
           } left-1/2 -translate-x-1/2 z-20 frosted-pill rounded-full px-3 py-1 flex items-center gap-2 text-xs whitespace-nowrap max-w-[95vw] overflow-x-auto`}
         >
           <div className="flex items-center gap-1.5 min-w-0">
@@ -1842,147 +2483,155 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         </div>
       )}
 
-      {/* 24-Hour Crew Day-in-the-Life Scrubber Drawer */}
-      {!compact && !readonly && <CrewScheduleBar frame={scheduleFrame} />}
-
-      {/* Floating "Reset A/B • Default Egress" Chip when Custom Walkthrough Points are Active */}
-      {!compact && !readonly && activeRoute.isCustom && !store.crewScheduleOpen && (
-        <div className="absolute bottom-12 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-2.5 py-1 flex items-center gap-2 text-[11px]">
-          <span className="inline-flex items-center gap-1 font-mono-telemetry font-semibold text-emerald-800">
-            <span>A→B</span>
-            <span>{activeRoute.distanceM.toFixed(1)}m</span>
-          </span>
-          <span className="h-3 w-px bg-[var(--border-subtle)]" />
-          <button
-            type="button"
-            onClick={store.resetWalkPoints}
-            className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] hover:text-sky-700 cursor-pointer transition-colors"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset A/B • Default Egress</span>
-          </button>
-        </div>
-      )}
-
-      {/* Bottom-Center Floating "Egress | Airflow | Hazards | Crew Schedule" Pill */}
+      {/* Left-Aligned Bottom Stack: Crew Schedule Drawer, Reset A/B Chip, Zoom + Overlays (strictly clears Live 3D Corner PiP) */}
       {!compact && !readonly && (
-        <div className="absolute bottom-3 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5 sm:gap-1 max-w-[95vw] overflow-x-auto">
-          {hull.decks > 1 && (
-            <>
-              <div role="group" aria-label="Deck Selector" className="flex items-center gap-0.5">
-                {Array.from({ length: hull.decks }).map((_, d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => store.setActiveDeck(d)}
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-mono-telemetry transition-colors cursor-pointer ${
-                      activeDeck === d
-                        ? 'bg-sky-600 text-white font-semibold'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-                    }`}
-                  >
-                    D{d + 1}
-                  </button>
-                ))}
-              </div>
-              <div className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5" />
-            </>
+        <div
+          className={`absolute bottom-3 left-3 z-20 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100%-1.5rem)] ${
+            store.viewportMode === '2d'
+              ? 'sm:max-w-[calc(100%-268px)] xl:max-w-[calc(100%-312px)]'
+              : ''
+          }`}
+        >
+          {/* 24-Hour Crew Day-in-the-Life Scrubber Drawer */}
+          <CrewScheduleBar frame={scheduleFrame} />
+
+          {/* Floating "Reset A/B • Default Egress" Chip when Custom Walkthrough Points are Active */}
+          {activeRoute.isCustom && !store.crewScheduleOpen && (
+            <div className="pointer-events-auto frosted-pill rounded-full px-2.5 py-1 flex items-center gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1 font-mono-telemetry font-semibold text-emerald-800">
+                <span>A→B</span>
+                <span>{activeRoute.distanceM.toFixed(1)}m</span>
+              </span>
+              <span className="h-3 w-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                onClick={store.resetWalkPoints}
+                className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] hover:text-sky-700 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset A/B • Default Egress</span>
+              </button>
+            </div>
           )}
 
-          <button
-            type="button"
-            aria-pressed={store.showEgressOverlay}
-            onClick={store.toggleEgressOverlay}
-            className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-              store.showEgressOverlay
-                ? 'bg-emerald-600/12 text-emerald-800 font-semibold'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-            }`}
-          >
-            <Route className="w-3 h-3" />
-            <span>Egress</span>
-          </button>
+          {/* Unified Responsive Bottom Pill Row (Zoom + Schedule + Deck + Overlays wrap cleanly without overlapping PiP) */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <div className="hidden sm:flex items-center gap-1.5">
+              <div className="frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.55, Number((z * 0.85).toFixed(2))))}
+                  className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  title="Zoom Out"
+                  aria-label="Zoom Out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-telemetry font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  title="Reset Zoom & Pan"
+                  aria-label="Reset View"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(2.8, Number((z * 1.15).toFixed(2))))}
+                  className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  title="Zoom In"
+                  aria-label="Zoom In"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  title="Fit Hull to Screen"
+                  aria-label="Fit Hull"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                </button>
+              </div>
 
-          <button
-            type="button"
-            aria-pressed={store.showAirflowOverlay}
-            onClick={store.toggleAirflowOverlay}
-            className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-              store.showAirflowOverlay
-                ? 'bg-sky-600/12 text-sky-800 font-semibold'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-            }`}
-          >
-            <Wind className="w-3 h-3" />
-            <span>Airflow</span>
-          </button>
+              <div className="frosted-pill rounded-full px-1 py-1 flex items-center">
+                <CrewScheduleToggleButton hasConflict={scheduleFrame.conflicts.length > 0} />
+              </div>
+            </div>
 
-          <button
-            type="button"
-            aria-pressed={store.showHazardOverlay}
-            onClick={store.toggleHazardOverlay}
-            className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-              store.showHazardOverlay
-                ? 'bg-rose-600/12 text-rose-800 font-semibold'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-            }`}
-          >
-            <AlertTriangle className="w-3 h-3" />
-            <span>Hazards</span>
-          </button>
-        </div>
-      )}
+            <div className="frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5 sm:gap-1">
+              {hull.decks > 1 && (
+                <>
+                  <div role="group" aria-label="Deck Selector" className="flex items-center gap-0.5">
+                    {Array.from({ length: hull.decks }).map((_, d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => store.setActiveDeck(d)}
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-mono-telemetry transition-colors cursor-pointer ${
+                          activeDeck === d
+                            ? 'bg-sky-600 text-white font-semibold'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        D{d + 1}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="h-3.5 w-px bg-[var(--border-subtle)] mx-0.5" />
+                </>
+              )}
 
-      {/* Bottom-Left Compact Zoom + 24h Crew Schedule Pill (keeps bottom-right clear for Live 3D Corner PiP) */}
-      {!compact && !readonly && (
-        <div className="hidden sm:flex absolute bottom-3 left-3 z-10 items-center gap-1.5">
-          <div className="frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(0.55, Number((z * 0.85).toFixed(2))))}
-              className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-              title="Zoom Out"
-              aria-label="Zoom Out"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-              }}
-              className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-telemetry font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-              title="Reset Zoom & Pan"
-              aria-label="Reset View"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(2.8, Number((z * 1.15).toFixed(2))))}
-              className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-              title="Zoom In"
-              aria-label="Zoom In"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-              }}
-              className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-              title="Fit Hull to Screen"
-              aria-label="Fit Hull"
-            >
-              <Maximize2 className="w-3 h-3" />
-            </button>
-          </div>
+              <button
+                type="button"
+                aria-pressed={store.showEgressOverlay}
+                onClick={store.toggleEgressOverlay}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                  store.showEgressOverlay
+                    ? 'bg-emerald-600/12 text-emerald-800 font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <Route className="w-3 h-3" />
+                <span>Egress</span>
+              </button>
 
-          <div className="frosted-pill rounded-full px-1 py-1 flex items-center">
-            <CrewScheduleToggleButton hasConflict={scheduleFrame.conflicts.length > 0} />
+              <button
+                type="button"
+                aria-pressed={store.showAirflowOverlay}
+                onClick={store.toggleAirflowOverlay}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                  store.showAirflowOverlay
+                    ? 'bg-sky-600/12 text-sky-800 font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <Wind className="w-3 h-3" />
+                <span>Airflow</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={store.showHazardOverlay}
+                onClick={store.toggleHazardOverlay}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                  store.showHazardOverlay
+                    ? 'bg-rose-600/12 text-rose-800 font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3" />
+                <span>Hazards</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

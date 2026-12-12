@@ -7,6 +7,7 @@ import {
   getHorizontalFootprintOverlapArea,
   getHullBounds,
   getRectOverlapArea,
+  getResolvedFootprint,
   getVerticalTransferShaft,
   isRectInsideHull,
   sanitizeMissionConfig,
@@ -63,6 +64,14 @@ function findBestSlotAcrossDecks(
 ): ZoneNode | null {
   const { hull } = mission;
   const { width, depth, wall } = getHullBounds(hull);
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  const uBounds = getResolvedFootprint(hull).usableBounds;
+  const startX = preset === 'legacy_hull' ? snapToGrid(wall + 0.25) : snapToGrid(uBounds.minX);
+  const endX = preset === 'legacy_hull' ? width - wall - probeBase.width : uBounds.maxX - probeBase.width;
+  const startY = preset === 'legacy_hull' ? snapToGrid(wall + 0.25) : snapToGrid(uBounds.minY);
+  const endY = preset === 'legacy_hull' ? depth - wall - probeBase.height : uBounds.maxY - probeBase.height;
+  const stepX = uBounds.width > 22 ? 0.5 : 0.25;
+  const stepY = uBounds.depth > 16 ? 0.5 : 0.25;
   const midY = depth / 2;
   const shaft = hull.decks > 1 ? getVerticalTransferShaft(hull) : null;
 
@@ -77,16 +86,16 @@ function findBestSlotAcrossDecks(
     let deckBestCost = Infinity;
 
     const yCandidates: number[] = [
-      snapToGrid(wall + 0.25),
-      snapToGrid(depth - wall - probeBase.height - 0.25),
+      startY,
+      snapToGrid(preset === 'legacy_hull' ? endY - 0.25 : endY),
     ];
-    for (let y = snapToGrid(wall + 0.25); y <= depth - wall - probeBase.height; y += 0.25) {
+    for (let y = startY; y <= endY + 0.01; y += stepY) {
       const sy = snapToGrid(y);
       if (!yCandidates.includes(sy)) yCandidates.push(sy);
     }
 
     for (const sy of yCandidates) {
-      for (let x = snapToGrid(wall + 0.25); x <= width - wall - probeBase.width; x += 0.25) {
+      for (let x = startX; x <= endX + 0.01; x += stepX) {
         const sx = snapToGrid(x);
         if (!isRectInsideHull(sx, sy, probeBase.width, probeBase.height, hull)) continue;
 
@@ -98,14 +107,16 @@ function findBestSlotAcrossDecks(
         };
         if (deckPeers.some((other) => getRectOverlapArea(cand, other) > 0.01)) continue;
 
-        // Spine clearance penalty (keep midY +/- 0.6m open unless Airlock at endcap)
+        // Strong spine clearance penalty so emergency corridors are not blocked
         let spinePenalty = 0;
         if (cand.type !== 'airlock') {
           const overlapSpine = Math.max(
             0,
             Math.min(cand.y + cand.height, midY + 0.6) - Math.max(cand.y, midY - 0.6)
           );
-          spinePenalty = overlapSpine * 120;
+          if (overlapSpine > 0.1) {
+            spinePenalty = overlapSpine * 650 + 500;
+          }
         }
 
         // Keep inter-deck transfer hatch open on multi-deck habitats
@@ -153,7 +164,6 @@ function resolveCollisionsOnDecksOnly(
 ): ZoneNode[] {
   const mission = sanitizeMissionConfig(rawMission);
   const { hull } = mission;
-  const { width, depth, wall } = getHullBounds(hull);
 
   const untouched = zones
     .filter((z) => !targetDecks.has(z.deck))
@@ -161,22 +171,27 @@ function resolveCollisionsOnDecksOnly(
   const placed: ZoneNode[] = [...untouched];
 
   for (const raw of zones.filter((z) => targetDecks.has(z.deck))) {
-    const z = clampZoneToHull(raw, hull);
+    if (raw.locked) {
+      placed.push({ ...raw });
+      continue;
+    }
+    const z = clampZoneToHull(raw, hull, { allowShrink: false, respectLocked: true });
     const fitsCurrent =
       isRectInsideHull(z.x, z.y, z.width, z.height, hull) &&
       placed.every((p) => getRectOverlapArea(z, p) <= 0.02);
 
-    if (fitsCurrent || z.locked) {
+    if (fitsCurrent) {
       placed.push(z);
       continue;
     }
 
     const deckOrder = buildDeckSearchOrder(z.deck, hull.decks);
+    const uBounds = getResolvedFootprint(hull).usableBounds;
     let best: ZoneNode | null = null;
     for (const d of deckOrder) {
       let bestDist = Infinity;
-      for (let py = snapToGrid(wall + 0.25); py <= depth - wall - z.height + 1e-6; py += 0.25) {
-        for (let px = snapToGrid(wall + 0.25); px <= width - wall - z.width + 1e-6; px += 0.25) {
+      for (let py = snapToGrid(uBounds.minY); py <= uBounds.maxY - z.height + 0.01; py += 0.25) {
+        for (let px = snapToGrid(uBounds.minX); px <= uBounds.maxX - z.width + 0.01; px += 0.25) {
           const sx = snapToGrid(px);
           const sy = snapToGrid(py);
           if (!isRectInsideHull(sx, sy, z.width, z.height, hull)) continue;
@@ -233,7 +248,8 @@ function placeNewRequiredZone(
   type: ZoneType,
   activeDeck: number,
   costFn: (cand: ZoneNode, m: MissionConfig) => number,
-  customSize?: { width: number; height: number }
+  customSize?: { width: number; height: number },
+  allowHullResize = true
 ): { mission: MissionConfig; zone: ZoneNode } {
   let mission = sanitizeMissionConfig(structuredClone(rawMission));
   const cat = ZONE_CATALOG[type];
@@ -251,7 +267,10 @@ function placeNewRequiredZone(
     rotation: 0,
   };
 
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const canResizeHull = allowHullResize && (mission.hull.footprintPreset ?? 'legacy_hull') === 'legacy_hull';
+  const maxAttempts = canResizeHull ? 4 : 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const deckOrder = buildDeckSearchOrder(activeDeck, mission.hull.decks);
     const placed = findBestSlotAcrossDecks(mission, zones, probeBase, deckOrder, (cand) =>
       costFn(cand, mission)
@@ -259,6 +278,8 @@ function placeNewRequiredZone(
     if (placed) {
       return { mission, zone: placed };
     }
+
+    if (!canResizeHull) break;
 
     // Expand hull capacity incrementally if packed
     if (mission.hull.decks < 3) {
@@ -289,7 +310,8 @@ function placeNewRequiredZone(
 
   const fallback = clampZoneToHull(
     { ...probeBase, deck: Math.min(activeDeck, mission.hull.decks - 1), x: 1.0, y: 1.0 },
-    mission.hull
+    mission.hull,
+    { allowShrink: false, respectLocked: true }
   );
   return { mission, zone: fallback };
 }
@@ -309,8 +331,10 @@ export function applyTargetedRuleFix(
   rawMission: MissionConfig,
   rawZones: ZoneNode[],
   violationId: string,
-  activeDeck: number
+  activeDeck: number,
+  options?: { allowHullResize?: boolean }
 ): TargetedFixResult {
+  const allowHullResize = options?.allowHullResize ?? true;
   let mission = sanitizeMissionConfig(structuredClone(rawMission));
   let zones = structuredClone(rawZones);
   const currentReport = evaluateHabitat(mission, zones);
@@ -325,8 +349,17 @@ export function applyTargetedRuleFix(
     };
   }
 
-  // 1. NHV Volume Deficit (nhv-critical / nhv-warning)
+  // 1. NHV Volume Deficit (nhv-critical / nhv-warning) — never mutate custom outlines or when AI disables resize
   if (violationId === 'nhv-critical' || violationId === 'nhv-warning') {
+    if (!allowHullResize || (mission.hull.footprintPreset ?? 'legacy_hull') !== 'legacy_hull') {
+      return {
+        mission,
+        zones,
+        actionTaken:
+          'Hull envelope kept fixed; expand dimensions manually in the Geometry tab or reduce non-essential equipment volume.',
+        affectedZoneIds: [],
+      };
+    }
     for (let step = 0; step < 16; step++) {
       const check = evaluateHabitat(mission, zones);
       if (check.nhvPerCrewM3 >= check.requiredNhvPerCrewM3 + 0.5) break;
@@ -374,22 +407,24 @@ export function applyTargetedRuleFix(
     };
   }
 
-  // 2. Out-of-bounds geometry (geom-oob) — only adjust breaching decks
+  // 2. Out-of-bounds geometry (geom-oob) — only adjust unlocked breaching modules on their decks
   if (violationId === 'geom-oob') {
     const affectedSet = new Set(violation.affectedZoneIds);
     const affectedDecks = new Set(
       zones
-        .filter((z) => affectedSet.has(z.id))
+        .filter((z) => affectedSet.has(z.id) && !z.locked)
         .map((z) => Math.max(0, Math.min(mission.hull.decks - 1, z.deck)))
     );
     const clamped = zones.map((z) =>
-      affectedSet.has(z.id) ? clampZoneToHull(z, mission.hull) : { ...z }
+      affectedSet.has(z.id) && !z.locked
+        ? clampZoneToHull(z, mission.hull, { allowShrink: false, respectLocked: true })
+        : { ...z }
     );
     zones = resolveCollisionsOnDecksOnly(mission, clamped, affectedDecks);
     return {
       mission,
       zones,
-      actionTaken: `Clamped ${violation.affectedZoneIds.length} module(s) inside the pressure hull boundary.`,
+      actionTaken: `Relocated unlocked out-of-bounds module(s) cleanly inside the usable interior.`,
       affectedZoneIds: violation.affectedZoneIds,
     };
   }
@@ -445,15 +480,23 @@ export function applyTargetedRuleFix(
       if (curBunks >= mission.crewSize) break;
 
       const noisy = zones.filter((z) => ZONE_CATALOG[z.type]?.noiseEmitDba >= 60);
-      const res = placeNewRequiredZone(mission, zones, 'crew_quarters', activeDeck, (cand, m) => {
-        const { width, deckHeight } = getHullBounds(m.hull);
-        let penalty = (cand.x / Math.max(1, width)) * 12;
-        for (const nz of noisy) {
-          const rec = receivedSleepNoiseDba(nz, cand, deckHeight);
-          if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += (rec - SLEEP_NOISE_LIMIT_DBA) * 40 + 120;
-        }
-        return penalty;
-      });
+      const res = placeNewRequiredZone(
+        mission,
+        zones,
+        'crew_quarters',
+        activeDeck,
+        (cand, m) => {
+          const { width, deckHeight } = getHullBounds(m.hull);
+          let penalty = (cand.x / Math.max(1, width)) * 12;
+          for (const nz of noisy) {
+            const rec = receivedSleepNoiseDba(nz, cand, deckHeight);
+            if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += (rec - SLEEP_NOISE_LIMIT_DBA) * 40 + 120;
+          }
+          return penalty;
+        },
+        undefined,
+        allowHullResize
+      );
       mission = res.mission;
       zones = [...zones, res.zone];
       addedIds.push(res.zone.id);
@@ -475,16 +518,24 @@ export function applyTargetedRuleFix(
     let lastDeck = activeDeck;
     while (zones.filter((z) => z.type === 'hygiene').length < reqHyg && addedIds.length < 4) {
       const sens = zones.filter((z) => ZONE_CATALOG[z.type]?.isContaminationSensitive);
-      const res = placeNewRequiredZone(mission, zones, 'hygiene', activeDeck, (cand, m) => {
-        const { width, deckHeight } = getHullBounds(m.hull);
-        let penalty = (1 - cand.x / Math.max(1, width)) * 8;
-        for (const s of sens) {
-          const d = getDistance3D(cand, s, deckHeight);
-          const eff = cand.deck !== s.deck ? Math.max(d, 3.5) : d;
-          if (eff < HYGIENE_MIN_SEPARATION_M) penalty += (HYGIENE_MIN_SEPARATION_M - eff) * 160 + 200;
-        }
-        return penalty;
-      });
+      const res = placeNewRequiredZone(
+        mission,
+        zones,
+        'hygiene',
+        activeDeck,
+        (cand, m) => {
+          const { width, deckHeight } = getHullBounds(m.hull);
+          let penalty = (1 - cand.x / Math.max(1, width)) * 8;
+          for (const s of sens) {
+            const d = getDistance3D(cand, s, deckHeight);
+            const eff = cand.deck !== s.deck ? Math.max(d, 3.5) : d;
+            if (eff < HYGIENE_MIN_SEPARATION_M) penalty += (HYGIENE_MIN_SEPARATION_M - eff) * 160 + 200;
+          }
+          return penalty;
+        },
+        undefined,
+        allowHullResize
+      );
       mission = res.mission;
       zones = [...zones, res.zone];
       addedIds.push(res.zone.id);
@@ -503,21 +554,29 @@ export function applyTargetedRuleFix(
   if (violationId === 'support-galley') {
     const hyg = zones.filter((z) => z.type === 'hygiene');
     const slp = zones.filter((z) => z.type === 'crew_quarters');
-    const res = placeNewRequiredZone(mission, zones, 'galley', activeDeck, (cand, m) => {
-      const { deckHeight } = getHullBounds(m.hull);
-      let penalty = 0;
-      for (const h of hyg) {
-        const d = getDistance3D(cand, h, deckHeight);
-        const eff = cand.deck !== h.deck ? Math.max(d, 3.5) : d;
-        if (eff < HYGIENE_MIN_SEPARATION_M) penalty += 240;
-      }
-      for (const s of slp) {
-        if (s.deck === cand.deck && getEdgeDistance2D(cand, s) < 1.5) penalty += 140;
-        const rec = receivedSleepNoiseDba(cand, s, deckHeight);
-        if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += 120;
-      }
-      return penalty;
-    });
+    const res = placeNewRequiredZone(
+      mission,
+      zones,
+      'galley',
+      activeDeck,
+      (cand, m) => {
+        const { deckHeight } = getHullBounds(m.hull);
+        let penalty = 0;
+        for (const h of hyg) {
+          const d = getDistance3D(cand, h, deckHeight);
+          const eff = cand.deck !== h.deck ? Math.max(d, 3.5) : d;
+          if (eff < HYGIENE_MIN_SEPARATION_M) penalty += 240;
+        }
+        for (const s of slp) {
+          if (s.deck === cand.deck && getEdgeDistance2D(cand, s) < 1.5) penalty += 140;
+          const rec = receivedSleepNoiseDba(cand, s, deckHeight);
+          if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += 120;
+        }
+        return penalty;
+      },
+      undefined,
+      allowHullResize
+    );
     zones = [...zones, res.zone];
     return {
       mission: res.mission,
@@ -532,19 +591,27 @@ export function applyTargetedRuleFix(
   if (violationId === 'support-medical') {
     const hyg = zones.filter((z) => z.type === 'hygiene');
     const slp = zones.filter((z) => z.type === 'crew_quarters');
-    const res = placeNewRequiredZone(mission, zones, 'medical', activeDeck, (cand, m) => {
-      const { deckHeight } = getHullBounds(m.hull);
-      let penalty = 0;
-      for (const h of hyg) {
-        const d = getDistance3D(cand, h, deckHeight);
-        const eff = cand.deck !== h.deck ? Math.max(d, 3.5) : d;
-        if (eff < HYGIENE_MIN_SEPARATION_M) penalty += 220;
-      }
-      for (const s of slp) {
-        if (s.deck === cand.deck && getEdgeDistance2D(cand, s) < 1.4) penalty += 120;
-      }
-      return penalty;
-    });
+    const res = placeNewRequiredZone(
+      mission,
+      zones,
+      'medical',
+      activeDeck,
+      (cand, m) => {
+        const { deckHeight } = getHullBounds(m.hull);
+        let penalty = 0;
+        for (const h of hyg) {
+          const d = getDistance3D(cand, h, deckHeight);
+          const eff = cand.deck !== h.deck ? Math.max(d, 3.5) : d;
+          if (eff < HYGIENE_MIN_SEPARATION_M) penalty += 220;
+        }
+        for (const s of slp) {
+          if (s.deck === cand.deck && getEdgeDistance2D(cand, s) < 1.4) penalty += 120;
+        }
+        return penalty;
+      },
+      undefined,
+      allowHullResize
+    );
     zones = [...zones, res.zone];
     return {
       mission: res.mission,
@@ -575,7 +642,9 @@ export function applyTargetedRuleFix(
           }
         }
         return penalty;
-      }
+      },
+      undefined,
+      allowHullResize
     );
     zones = [...zones, res.zone];
     return {
@@ -589,12 +658,20 @@ export function applyTargetedRuleFix(
 
   // 9. Missing Airlock / Emergency Egress Hatch (support-airlock)
   if (violationId === 'support-airlock') {
-    const res = placeNewRequiredZone(mission, zones, 'airlock', activeDeck, (cand, m) => {
-      const { width, depth, wall } = getHullBounds(m.hull);
-      const targetX = width - wall - cand.width - 0.25;
-      const targetY = depth / 2 - cand.height / 2;
-      return Math.abs(cand.x - targetX) * 18 + Math.abs(cand.y - targetY) * 14;
-    });
+    const res = placeNewRequiredZone(
+      mission,
+      zones,
+      'airlock',
+      activeDeck,
+      (cand, m) => {
+        const { width, depth, wall } = getHullBounds(m.hull);
+        const targetX = width - wall - cand.width - 0.25;
+        const targetY = depth / 2 - cand.height / 2;
+        return Math.abs(cand.x - targetX) * 18 + Math.abs(cand.y - targetY) * 14;
+      },
+      undefined,
+      allowHullResize
+    );
     let nextZones = [...zones, res.zone];
     const checkRep = evaluateHabitat(res.mission, nextZones);
     if (!checkRep.egress.overallReachable) {
@@ -631,7 +708,8 @@ export function applyTargetedRuleFix(
         if (sameDeck.length === 0) return 15;
         return Math.min(...sameDeck.map((m) => getEdgeDistance2D(cand, m))) * 10;
       },
-      { width: w, height: h }
+      { width: w, height: h },
+      allowHullResize
     );
     zones = [...zones, res.zone];
     return {
@@ -646,19 +724,27 @@ export function applyTargetedRuleFix(
   // 11. Missing ECLSS / IMV Ventilation Source (airflow-no-eclss)
   if (violationId === 'airflow-no-eclss') {
     const slp = zones.filter((z) => z.type === 'crew_quarters');
-    const res = placeNewRequiredZone(mission, zones, 'eclss', activeDeck, (cand, m) => {
-      const { deckHeight } = getHullBounds(m.hull);
-      if (slp.length === 0) return 0;
-      let penalty = 0;
-      for (const s of slp) {
-        const d = getDistance3D(cand, s, deckHeight);
-        const rec = receivedSleepNoiseDba(cand, s, deckHeight);
-        if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += 180;
-        if (d > 7.2) penalty += (d - 7.2) * 40;
-        penalty += Math.abs(d - 4.2) * 8;
-      }
-      return penalty;
-    });
+    const res = placeNewRequiredZone(
+      mission,
+      zones,
+      'eclss',
+      activeDeck,
+      (cand, m) => {
+        const { deckHeight } = getHullBounds(m.hull);
+        if (slp.length === 0) return 0;
+        let penalty = 0;
+        for (const s of slp) {
+          const d = getDistance3D(cand, s, deckHeight);
+          const rec = receivedSleepNoiseDba(cand, s, deckHeight);
+          if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += 180;
+          if (d > 7.2) penalty += (d - 7.2) * 40;
+          penalty += Math.abs(d - 4.2) * 8;
+        }
+        return penalty;
+      },
+      undefined,
+      allowHullResize
+    );
     zones = [...zones, res.zone];
     return {
       mission: res.mission,
@@ -685,7 +771,8 @@ export function applyTargetedRuleFix(
           height: swap ? z.width : z.height,
           rotation: 0,
         },
-        mission.hull
+        mission.hull,
+        { allowShrink: false, respectLocked: true }
       );
     });
     const hasOverlap = evaluateHabitat(mission, rotatedZones).violations.some(
@@ -826,10 +913,18 @@ export function applyTargetedRuleFix(
         (z) => z.deck === mover.deck && getZoneEffectiveCatalog(z).illuminanceLux >= 180
       );
       if (violationId === 'light-corridor-low' && sameDeckLit.length === 0) {
-        const res = placeNewRequiredZone(mission, zones, 'medical', mover.deck, (cand) => {
-          if (cand.deck !== mover.deck) return 400;
-          return Math.abs(getEdgeDistance2D(cand, mover) - 1.5) * 18;
-        });
+        const res = placeNewRequiredZone(
+          mission,
+          zones,
+          'medical',
+          mover.deck,
+          (cand) => {
+            if (cand.deck !== mover.deck) return 400;
+            return Math.abs(getEdgeDistance2D(cand, mover) - 1.5) * 18;
+          },
+          undefined,
+          allowHullResize
+        );
         const nextZones = [...zones, res.zone];
         if (!evaluateHabitat(res.mission, nextZones).violations.some((v) => v.id === violationId)) {
           return {

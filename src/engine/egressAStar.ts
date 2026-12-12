@@ -7,6 +7,7 @@ import {
   ZoneNode,
 } from '../types/habitat';
 import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
+import { GEOMETRY_LIMITS } from './polygonGeometry';
 import { getHullBounds, getVerticalTransferShaft, isPointInsideHull } from './hullMath';
 
 export interface SealedHazardRect {
@@ -17,13 +18,14 @@ export interface SealedHazardRect {
   height: number;
 }
 
-export const EGRESS_GRID_RES = 0.25; // meters per grid cell
+export const EGRESS_GRID_RES = 0.25; // nominal meters per grid cell
 const TRANSIT_SPEED_M_S = 0.85;
 const DECK_TRANSFER_PENALTY_M = 3.0;
 
 export interface GridData {
   cols: number;
   rows: number;
+  res: number;
   blocked: Uint8Array;
   clearance: Float32Array;
   zoneMap: Int16Array;
@@ -35,8 +37,15 @@ export function buildDeckGrid(
   sealedRects: SealedHazardRect[] = []
 ): GridData {
   const { width, depth } = getHullBounds(hull);
-  const cols = Math.max(4, Math.ceil(width / EGRESS_GRID_RES));
-  const rows = Math.max(4, Math.ceil(depth / EGRESS_GRID_RES));
+  let res = EGRESS_GRID_RES;
+  while (
+    Math.ceil(width / res) * Math.ceil(depth / res) > GEOMETRY_LIMITS.maxAStarCellsPerDeck &&
+    res < 1.0
+  ) {
+    res = Number((res + 0.125).toFixed(3));
+  }
+  const cols = Math.max(4, Math.ceil(width / res));
+  const rows = Math.max(4, Math.ceil(depth / res));
   const total = cols * rows;
 
   const blocked = new Uint8Array(total);
@@ -44,9 +53,9 @@ export function buildDeckGrid(
   zoneMap.fill(-1);
 
   for (let r = 0; r < rows; r++) {
-    const cy = (r + 0.5) * EGRESS_GRID_RES;
+    const cy = (r + 0.5) * res;
     for (let c = 0; c < cols; c++) {
-      const cx = (c + 0.5) * EGRESS_GRID_RES;
+      const cx = (c + 0.5) * res;
       if (!isPointInsideHull(cx, cy, hull)) {
         blocked[r * cols + c] = 1;
       }
@@ -55,10 +64,10 @@ export function buildDeckGrid(
 
   for (let zi = 0; zi < deckZones.length; zi++) {
     const z = deckZones[zi];
-    const c0 = Math.max(0, Math.floor(z.x / EGRESS_GRID_RES));
-    const c1 = Math.min(cols - 1, Math.floor((z.x + z.width - 0.001) / EGRESS_GRID_RES));
-    const r0 = Math.max(0, Math.floor(z.y / EGRESS_GRID_RES));
-    const r1 = Math.min(rows - 1, Math.floor((z.y + z.height - 0.001) / EGRESS_GRID_RES));
+    const c0 = Math.max(0, Math.floor(z.x / res));
+    const c1 = Math.min(cols - 1, Math.floor((z.x + z.width - 0.001) / res));
+    const r0 = Math.max(0, Math.floor(z.y / res));
+    const r1 = Math.min(rows - 1, Math.floor((z.y + z.height - 0.001) / res));
 
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
@@ -70,10 +79,10 @@ export function buildDeckGrid(
   }
 
   for (const hz of sealedRects) {
-    const c0 = Math.max(0, Math.floor(hz.x / EGRESS_GRID_RES));
-    const c1 = Math.min(cols - 1, Math.floor((hz.x + hz.width - 0.001) / EGRESS_GRID_RES));
-    const r0 = Math.max(0, Math.floor(hz.y / EGRESS_GRID_RES));
-    const r1 = Math.min(rows - 1, Math.floor((hz.y + hz.height - 0.001) / EGRESS_GRID_RES));
+    const c0 = Math.max(0, Math.floor(hz.x / res));
+    const c1 = Math.min(cols - 1, Math.floor((hz.x + hz.width - 0.001) / res));
+    const r0 = Math.max(0, Math.floor(hz.y / res));
+    const r1 = Math.min(rows - 1, Math.floor((hz.y + hz.height - 0.001) / res));
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         blocked[r * cols + c] = 1;
@@ -121,29 +130,29 @@ export function buildDeckGrid(
 
   const clearance = new Float32Array(total);
   for (let i = 0; i < total; i++) {
-    clearance[i] = distCells[i] * EGRESS_GRID_RES;
+    clearance[i] = distCells[i] * res;
   }
 
-  return { cols, rows, blocked, clearance, zoneMap };
+  return { cols, rows, res, blocked, clearance, zoneMap };
 }
 
 export function getZoneDoorCells(grid: GridData, z: ZoneNode): number[] {
-  const { cols, rows, blocked } = grid;
-  const c0 = Math.max(0, Math.floor(z.x / EGRESS_GRID_RES) - 1);
-  const c1 = Math.min(cols - 1, Math.ceil((z.x + z.width) / EGRESS_GRID_RES));
-  const r0 = Math.max(0, Math.floor(z.y / EGRESS_GRID_RES) - 1);
-  const r1 = Math.min(rows - 1, Math.ceil((z.y + z.height) / EGRESS_GRID_RES));
+  const { cols, rows, res, blocked } = grid;
+  const c0 = Math.max(0, Math.floor(z.x / res) - 1);
+  const c1 = Math.min(cols - 1, Math.ceil((z.x + z.width) / res));
+  const r0 = Math.max(0, Math.floor(z.y / res) - 1);
+  const r1 = Math.min(rows - 1, Math.ceil((z.y + z.height) / res));
 
   const doors: number[] = [];
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
       const idx = r * cols + c;
       if (blocked[idx] === 1) continue;
-      const cx = (c + 0.5) * EGRESS_GRID_RES;
-      const cy = (r + 0.5) * EGRESS_GRID_RES;
+      const cx = (c + 0.5) * res;
+      const cy = (r + 0.5) * res;
       const dx = Math.max(0, Math.max(z.x - cx, cx - (z.x + z.width)));
       const dy = Math.max(0, Math.max(z.y - cy, cy - (z.y + z.height)));
-      if (dx <= EGRESS_GRID_RES * 0.75 && dy <= EGRESS_GRID_RES * 0.75) {
+      if (dx <= res * 0.75 && dy <= res * 0.75) {
         doors.push(idx);
       }
     }
@@ -223,7 +232,7 @@ export function runAStarMultiSourceTarget(
     return { found: false, pathCells: [], distanceM: 0, minCorridorWidthM: 0 };
   }
 
-  const { cols, rows, blocked, clearance } = grid;
+  const { cols, rows, res, blocked, clearance } = grid;
   const total = cols * rows;
   const goalSet = new Uint8Array(total);
   let goalMeanR = 0;
@@ -247,7 +256,7 @@ export function runAStarMultiSourceTarget(
     gScore[s] = 0;
     const sr = Math.floor(s / cols);
     const sc = s % cols;
-    const h = Math.hypot(sr - goalMeanR, sc - goalMeanC) * EGRESS_GRID_RES;
+    const h = Math.hypot(sr - goalMeanR, sc - goalMeanC) * res;
     open.push(s, h);
   }
 
@@ -284,14 +293,14 @@ export function runAStarMultiSourceTarget(
         }
       }
 
-      const stepDist = stepFactor * EGRESS_GRID_RES;
-      const tightPenalty = clearance[nIdx] <= EGRESS_GRID_RES ? 0.35 : 0;
+      const stepDist = stepFactor * res;
+      const tightPenalty = clearance[nIdx] <= res ? 0.35 : 0;
       const tentativeG = currG + stepDist + tightPenalty;
 
       if (tentativeG < gScore[nIdx]) {
         cameFrom[nIdx] = curr;
         gScore[nIdx] = tentativeG;
-        const h = Math.hypot(nr - goalMeanR, nc - goalMeanC) * EGRESS_GRID_RES;
+        const h = Math.hypot(nr - goalMeanR, nc - goalMeanC) * res;
         open.push(nIdx, tentativeG + h);
       }
     }
@@ -321,7 +330,7 @@ export function runAStarMultiSourceTarget(
       const prev = revPath[i - 1];
       const pr = Math.floor(prev / cols);
       const pc = prev % cols;
-      trueDist += Math.hypot(r - pr, c - pc) * EGRESS_GRID_RES;
+      trueDist += Math.hypot(r - pr, c - pc) * res;
     }
 
     if (i > 0 && i < revPath.length - 1) {
@@ -333,7 +342,7 @@ export function runAStarMultiSourceTarget(
       for (let k = r - 1; k >= 0 && blocked[k * cols + c] === 0; k--) spanY++;
       for (let k = r + 1; k < rows && blocked[k * cols + c] === 0; k++) spanY++;
 
-      const localCorridorM = Math.min(spanX, spanY) * EGRESS_GRID_RES;
+      const localCorridorM = Math.min(spanX, spanY) * res;
       if (localCorridorM < minWidthM) {
         minWidthM = localCorridorM;
       }
@@ -369,17 +378,18 @@ export function cellsToPoints(
   pathCells: number[],
   cols: number,
   fromZone: ZoneNode,
-  targetZone: ZoneNode
+  targetZone: ZoneNode,
+  res: number = EGRESS_GRID_RES
 ): EgressPoint[] {
   if (pathCells.length === 0) return [];
 
   const firstIdx = pathCells[0];
-  const firstX = (firstIdx % cols + 0.5) * EGRESS_GRID_RES;
-  const firstY = (Math.floor(firstIdx / cols) + 0.5) * EGRESS_GRID_RES;
+  const firstX = (firstIdx % cols + 0.5) * res;
+  const firstY = (Math.floor(firstIdx / cols) + 0.5) * res;
 
   const lastIdx = pathCells[pathCells.length - 1];
-  const lastX = (lastIdx % cols + 0.5) * EGRESS_GRID_RES;
-  const lastY = (Math.floor(lastIdx / cols) + 0.5) * EGRESS_GRID_RES;
+  const lastX = (lastIdx % cols + 0.5) * res;
+  const lastY = (Math.floor(lastIdx / cols) + 0.5) * res;
 
   const pts: EgressPoint[] = [clampToZoneDoorPerimeter(firstX, firstY, fromZone)];
   for (let i = 0; i < pathCells.length; i++) {
@@ -387,8 +397,8 @@ export function cellsToPoints(
     const r = Math.floor(idx / cols);
     const c = idx % cols;
     pts.push({
-      x: Number(((c + 0.5) * EGRESS_GRID_RES).toFixed(2)),
-      y: Number(((r + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+      x: Number(((c + 0.5) * res).toFixed(2)),
+      y: Number(((r + 0.5) * res).toFixed(2)),
     });
   }
   pts.push(clampToZoneDoorPerimeter(lastX, lastY, targetZone));
@@ -462,7 +472,7 @@ export function evaluateEgressAStar(
           reachable: true,
           distanceM: res.distanceM,
           transitTimeSec: Number((res.distanceM / TRANSIT_SPEED_M_S).toFixed(1)),
-          points: cellsToPoints(res.pathCells, grid.cols, from, target),
+          points: cellsToPoints(res.pathCells, grid.cols, from, target, grid.res),
           minClearanceM: res.minCorridorWidthM,
         };
 
@@ -474,8 +484,8 @@ export function evaluateEgressAStar(
           const midIdx = res.pathCells[Math.floor(res.pathCells.length / 2)];
           const r = Math.floor(midIdx / grid.cols);
           const c = midIdx % grid.cols;
-          const bx = Number(((c + 0.5) * EGRESS_GRID_RES).toFixed(2));
-          const by = Number(((r + 0.5) * EGRESS_GRID_RES).toFixed(2));
+          const bx = Number(((c + 0.5) * grid.res).toFixed(2));
+          const by = Number(((r + 0.5) * grid.res).toFixed(2));
           const key = `${safeDeck}:${Math.round(bx)}:${Math.round(by)}`;
           if (!bottleneckMap.has(key)) {
             bottleneckMap.set(key, {
@@ -492,8 +502,8 @@ export function evaluateEgressAStar(
     if (!bestPath && sameDeckTargets.length === 0 && targets.length > 0) {
       const target = targets[0];
       const shaft = getVerticalTransferShaft(hull);
-      const shaftC = Math.floor(shaft.x / EGRESS_GRID_RES);
-      const shaftR = Math.floor(shaft.y / EGRESS_GRID_RES);
+      const shaftC = Math.floor(shaft.x / grid.res);
+      const shaftR = Math.floor(shaft.y / grid.res);
       const shaftGoals: number[] = [];
       for (let dr = -3; dr <= 3; dr++) {
         for (let dc = -3; dc <= 3; dc++) {
@@ -525,7 +535,7 @@ export function evaluateEgressAStar(
             y: shaft.y - 0.35,
             width: 0.7,
             height: 0.7,
-          }),
+          }, grid.res),
           minClearanceM: res.minCorridorWidthM,
         };
       }
@@ -588,14 +598,14 @@ export function evaluateEgressAStar(
     worstShelterDistanceM,
     worstShelterTimeSec,
     bottleneckPoints: Array.from(bottleneckMap.values()),
-    gridResolutionM: EGRESS_GRID_RES,
+    gridResolutionM: deckGrids.get(0)?.res ?? EGRESS_GRID_RES,
   };
 }
 
 function findNearestUnblockedCell(grid: GridData, x: number, y: number): number {
-  const { cols, rows, blocked } = grid;
-  const baseC = Math.max(0, Math.min(cols - 1, Math.floor(x / EGRESS_GRID_RES)));
-  const baseR = Math.max(0, Math.min(rows - 1, Math.floor(y / EGRESS_GRID_RES)));
+  const { cols, rows, res, blocked } = grid;
+  const baseC = Math.max(0, Math.min(cols - 1, Math.floor(x / res)));
+  const baseR = Math.max(0, Math.min(rows - 1, Math.floor(y / res)));
   if (blocked[baseR * cols + baseC] === 0) {
     return baseR * cols + baseC;
   }
@@ -611,8 +621,8 @@ function findNearestUnblockedCell(grid: GridData, x: number, y: number): number 
         if (r < 0 || r >= rows || c < 0 || c >= cols) continue;
         const idx = r * cols + c;
         if (blocked[idx] === 0) {
-          const cx = (c + 0.5) * EGRESS_GRID_RES;
-          const cy = (r + 0.5) * EGRESS_GRID_RES;
+          const cx = (c + 0.5) * res;
+          const cy = (r + 0.5) * res;
           const dSq = (cx - x) * (cx - x) + (cy - y) * (cy - y);
           if (dSq < bestDistSq) {
             bestDistSq = dSq;
@@ -639,8 +649,8 @@ export function snapPointToWalkableFloor(
   const r = Math.floor(idx / grid.cols);
   const c = idx % grid.cols;
   return {
-    x: Number(((c + 0.5) * EGRESS_GRID_RES).toFixed(2)),
-    y: Number(((r + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+    x: Number(((c + 0.5) * grid.res).toFixed(2)),
+    y: Number(((r + 0.5) * grid.res).toFixed(2)),
   };
 }
 
@@ -666,7 +676,7 @@ export function computePointToPointAStar(
     return { reachable: true, points: [startPt, endPt], distanceM: 0 };
   }
 
-  const { cols, rows, blocked, clearance } = grid;
+  const { cols, rows, res, blocked, clearance } = grid;
   const total = cols * rows;
   const gr = Math.floor(gIdx / cols);
   const gc = gIdx % cols;
@@ -681,7 +691,7 @@ export function computePointToPointAStar(
   gScore[sIdx] = 0;
   const sr = Math.floor(sIdx / cols);
   const sc = sIdx % cols;
-  open.push(sIdx, Math.hypot(sr - gr, sc - gc) * EGRESS_GRID_RES);
+  open.push(sIdx, Math.hypot(sr - gr, sc - gc) * res);
 
   let found = false;
   while (open.size > 0) {
@@ -711,14 +721,14 @@ export function computePointToPointAStar(
         if (blocked[cr * cols + nc] === 1 || blocked[nr * cols + cc] === 1) continue;
       }
 
-      const stepDist = stepFactor * EGRESS_GRID_RES;
-      const wallBias = clearance[nIdx] <= EGRESS_GRID_RES ? 0.22 : 0;
+      const stepDist = stepFactor * res;
+      const wallBias = clearance[nIdx] <= res ? 0.22 : 0;
       const tentativeG = currG + stepDist + wallBias;
 
       if (tentativeG < gScore[nIdx]) {
         cameFrom[nIdx] = curr;
         gScore[nIdx] = tentativeG;
-        const h = Math.hypot(nr - gr, nc - gc) * EGRESS_GRID_RES;
+        const h = Math.hypot(nr - gr, nc - gc) * res;
         open.push(nIdx, tentativeG + h);
       }
     }
@@ -746,11 +756,11 @@ export function computePointToPointAStar(
       const prev = cells[i - 1];
       const pr = Math.floor(prev / cols);
       const pc = prev % cols;
-      distM += Math.hypot(r - pr, c - pc) * EGRESS_GRID_RES;
+      distM += Math.hypot(r - pr, c - pc) * res;
     }
     points.push({
-      x: Number(((c + 0.5) * EGRESS_GRID_RES).toFixed(2)),
-      y: Number(((r + 0.5) * EGRESS_GRID_RES).toFixed(2)),
+      x: Number(((c + 0.5) * res).toFixed(2)),
+      y: Number(((r + 0.5) * res).toFixed(2)),
     });
   }
 

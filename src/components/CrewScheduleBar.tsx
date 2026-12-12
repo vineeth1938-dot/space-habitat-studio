@@ -36,7 +36,7 @@ export const CrewScheduleBar: React.FC<CrewScheduleBarProps> = ({ frame }) => {
     <div
       role="region"
       aria-label="24-Hour Crew Day-in-the-Life Schedule"
-      className="absolute bottom-13 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-20 w-[min(560px,94vw)] frosted-pill rounded-2xl p-3 space-y-2 text-xs shadow-lg"
+      className="pointer-events-auto w-[min(520px,100%)] frosted-pill rounded-2xl p-3 space-y-2 text-xs shadow-lg"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">

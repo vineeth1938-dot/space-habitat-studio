@@ -390,4 +390,467 @@ describe('Backend AI Proxy, Adaption Client & Security Controls', () => {
     });
     expect(timeoutRes.status).toBe(504);
   });
+
+  it('supports Hosted Adaption Inference Stack mode (/api/v1/responses + file_search + REST output parsing)', async () => {
+    const preset = HABITAT_PRESETS[0];
+    let capturedUrl = '';
+    let capturedBody: any = null;
+
+    const { app } = createApp({
+      config: makeTestConfig({
+        adaptionStackSlug: 'space-habitat-engineer',
+        adaptionRetrievalDatasetIds: ['0cf493d8-2420-421e-bbc6-8bf146cda15b'],
+        adaptionModel: 'gemma-4-31b-it',
+      }),
+      fetchImpl: async (input, init) => {
+        const u = String(input);
+        if (u.includes('/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'gemma-4-31b-it' }] }), { status: 200 });
+        }
+        capturedUrl = u;
+        capturedBody = JSON.parse(String(init?.body || '{}'));
+        return new Response(
+          JSON.stringify({
+            id: 'resp_mock_stack_1',
+            model: 'stack/space-habitat-engineer',
+            output: [
+              { id: 'fs_1', type: 'file_search_call', status: 'completed' },
+              {
+                id: 'msg_1',
+                type: 'message',
+                content: [
+                  {
+                    type: 'output_text',
+                    text: JSON.stringify({
+                      answer: 'Retrieved NASA-STD-3001-V2-6.6 limit (<=50 dBA) for Crew Quarters.',
+                      findings: [
+                        {
+                          title: 'Exercise Acoustic Violation',
+                          description: 'ex-1 exceeds 50 dBA sleep limit.',
+                          severity: 'critical',
+                          affectedZoneIds: ['ex-1', 'cq-1'],
+                          recommendedSolution: 'Separate Exercise from Crew Quarters.',
+                          expectedImprovement: 'Resolves NASA-STD-3001-V2-6.6',
+                          reference: 'NASA-STD-3001-V2-6.6',
+                        },
+                      ],
+                      recommendedActions: [
+                        {
+                          type: 'apply_rule_fix',
+                          violationId: 'acoustic-ex-1-cq-1',
+                          reason: 'Fix sleep acoustics via retrieved threshold',
+                        },
+                      ],
+                      references: ['NASA-STD-3001-V2-6.6'],
+                    }),
+                  },
+                ],
+              },
+            ],
+            usage: { input_tokens: 1200, completion_tokens: 150, output_tokens: 150 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    const { server, url } = await startTestServer(app);
+    servers.push(server);
+
+    const stRes = await fetch(`${url}/api/ai/status`);
+    const stJson = (await stRes.json()) as any;
+    expect(stJson.mode).toBe('stack');
+    expect(stJson.activeModel).toBe('stack/space-habitat-engineer');
+
+    const copRes = await fetch(`${url}/api/ai/copilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Check sleep acoustics against retrieved NASA-STD-3001 guidelines.',
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+      }),
+    });
+    expect(copRes.status).toBe(200);
+    const copJson = (await copRes.json()) as any;
+    expect(capturedUrl).toContain('/api/v1/responses');
+    expect(capturedBody.model).toBe('stack/space-habitat-engineer');
+    expect(capturedBody.tools).toEqual([
+      { type: 'file_search', dataset_ids: ['0cf493d8-2420-421e-bbc6-8bf146cda15b'] },
+    ]);
+    expect(copJson.usage.endpoint).toBe('responses');
+    expect(copJson.validatedActions.length).toBe(1);
+    expect(copJson.validatedActions[0].afterScore).toBeGreaterThan(copJson.validatedActions[0].beforeScore);
+  });
+
+  it('normalizes uppercase/variant LLM severities and ignores blank chat history entries on /api/ai/copilot', async () => {
+    const preset = HABITAT_PRESETS[0];
+    let capturedBodyRaw = '';
+
+    const { app } = createApp({
+      config: makeTestConfig({
+        adaptionStackSlug: 'space-habitat-engineer',
+        adaptionRetrievalDatasetIds: ['0cf493d8-2420-421e-bbc6-8bf146cda15b'],
+        adaptionModel: 'gemma-4-31b-it',
+      }),
+      fetchImpl: async (input, init) => {
+        if (String(input).includes('/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'gemma-4-31b-it' }] }), { status: 200 });
+        }
+        capturedBodyRaw = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({
+            id: 'resp_mock_norm_1',
+            model: 'stack/space-habitat-engineer',
+            output: [
+              {
+                id: 'msg_1',
+                type: 'message',
+                content: [
+                  {
+                    type: 'output_text',
+                    text: JSON.stringify({
+                      answer: 'Upper-case severity and null arrays are normalized safely.',
+                      findings: [
+                        {
+                          title: 'Sleep Noise Hazard',
+                          description: 'Exercise exceeds sleep threshold.',
+                          severity: 'CRITICAL',
+                          affectedZoneIds: null,
+                          recommendedSolution: 'Move Exercise further aft.',
+                          expectedImprovement: 'Reduces sleep dBA below 50 dBA.',
+                          reference: null,
+                        },
+                        {
+                          title: 'Circulation Advisory',
+                          description: 'Aisle narrows near stowage.',
+                          severity: 'Warning',
+                          affectedZoneIds: ['ex-1'],
+                          recommendedSolution: 'Keep 0.90m clear path.',
+                          expectedImprovement: 'Improves egress flow.',
+                        },
+                      ],
+                      recommendedActions: null,
+                      references: null,
+                    }),
+                  },
+                ],
+              },
+            ],
+            usage: { input_tokens: 900, completion_tokens: 120, output_tokens: 120 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    const { server, url } = await startTestServer(app);
+    servers.push(server);
+
+    const copRes = await fetch(`${url}/api/ai/copilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Where should I move the Exercise bay?',
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+        history: [
+          { role: 'user', content: 'Why is my compliance score low?' },
+          { role: 'assistant', content: '' },
+        ],
+      }),
+    });
+    expect(copRes.status).toBe(200);
+    const copJson = (await copRes.json()) as any;
+    expect(copJson.findings).toHaveLength(2);
+    expect(copJson.findings[0].severity).toBe('critical');
+    expect(copJson.findings[1].severity).toBe('medium');
+    expect(copJson.validatedActions).toEqual([]);
+    expect(capturedBodyRaw).toContain('Why is my compliance score low?');
+    expect(capturedBodyRaw).not.toMatch(/\\"assistant\\",\\"content\\":\\"\\"/);
+    expect(capturedBodyRaw).not.toMatch(/"role":"assistant","content":""/);
+  });
+
+  it('allocates >=8192 tokens for DeepSeek low reasoning and retries cleanly if reasoning consumes content', async () => {
+    const preset = HABITAT_PRESETS[0];
+    const capturedCalls: Array<{ reasoning_effort?: string; max_tokens?: number }> = [];
+
+    const { app } = createApp({
+      config: makeTestConfig({
+        adaptionModel: 'deepseek-v4-flash',
+        adaptionReasoningEffort: 'low',
+      }),
+      fetchImpl: async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        capturedCalls.push({
+          reasoning_effort: body.reasoning_effort,
+          max_tokens: body.max_tokens,
+        });
+        if (capturedCalls.length === 1) {
+          return new Response(
+            JSON.stringify({
+              id: 'ds-empty-1',
+              model: 'deepseek-v4-flash',
+              choices: [
+                {
+                  finish_reason: 'length',
+                  message: { content: '', reasoning_content: 'Long CoT trace...' },
+                },
+              ],
+              usage: { prompt_tokens: 400, completion_tokens: 8192 },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'ds-recovered-2',
+            model: 'deepseek-v4-flash',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    answer: 'Recovered cleanly with reasoning_effort=none retry.',
+                    findings: [],
+                    recommendedActions: [],
+                    references: ['NASA-STD-3001-V2-6.6'],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 400, completion_tokens: 180 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    const { server, url } = await startTestServer(app);
+    servers.push(server);
+
+    const res = await fetch(`${url}/api/ai/copilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Audit acoustics.',
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as any;
+    expect(json.answer).toContain('Recovered cleanly');
+    expect(capturedCalls).toEqual([
+      { reasoning_effort: 'low', max_tokens: 8192 },
+      { reasoning_effort: 'none', max_tokens: 8192 },
+    ]);
+  });
+
+  it('routes complex tasks to ADAPTION_COMPLEX_MODEL with automatic fallback to primary Stack', async () => {
+    const preset = HABITAT_PRESETS[0];
+    const routedCalls: Array<{ url: string; model: string; reasoning_effort?: string }> = [];
+    let failComplexModel = false;
+
+    const { app } = createApp({
+      config: makeTestConfig({
+        adaptionStackSlug: 'space-habitat-engineer',
+        adaptionRetrievalDatasetIds: ['0cf493d8-2420-421e-bbc6-8bf146cda15b'],
+        adaptionModel: 'gemma-4-31b-it',
+        adaptionComplexModel: 'deepseek-v4-flash',
+        adaptionReasoningEffort: 'none',
+      }),
+      fetchImpl: async (input, init) => {
+        const u = String(input);
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        routedCalls.push({
+          url: u,
+          model: String(body.model || ''),
+          reasoning_effort: body.reasoning_effort,
+        });
+
+        if (body.model === 'deepseek-v4-flash') {
+          if (failComplexModel) {
+            return new Response('Simulated complex timeout/failure', { status: 503 });
+          }
+          return new Response(
+            JSON.stringify({
+              id: 'cmp-opt-ds',
+              model: 'deepseek-v4-flash',
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      strategySummary: 'Routed to DeepSeek for complex layout optimization.',
+                      reasons: ['Resolve sleep acoustics via NASA-STD-3001-V2-6.6'],
+                      proposedActions: [
+                        {
+                          type: 'apply_rule_fix',
+                          violationId: 'acoustic-ex-1-cq-1',
+                          reason: 'Separate noisy exercise zone',
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 700, completion_tokens: 150 },
+            }),
+            { status: 200 }
+          );
+        }
+
+        // Primary Stack Responses API response (copilot & optimize fallback)
+        const isOptimizeCall = String(body.input || '').includes('Propose strategic zone moves');
+        const payloadObj = isOptimizeCall
+          ? {
+              strategySummary: 'Fallback to Stack succeeded seamlessly.',
+              reasons: ['Primary Stack took over automatically'],
+              proposedActions: [],
+            }
+          : {
+              answer: 'Copilot stayed on primary Stack.',
+              findings: [],
+              recommendedActions: [],
+              references: [],
+            };
+
+        return new Response(
+          JSON.stringify({
+            id: 'resp-stack-1',
+            model: 'stack/space-habitat-engineer',
+            output: [
+              {
+                id: 'msg_1',
+                type: 'message',
+                content: [{ type: 'output_text', text: JSON.stringify(payloadObj) }],
+              },
+            ],
+            usage: { input_tokens: 500, output_tokens: 90 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    const { server, url } = await startTestServer(app);
+    servers.push(server);
+
+    // 1. Standard copilot stays on primary Stack
+    const copRes = await fetch(`${url}/api/ai/copilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Quick Q&A',
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+      }),
+    });
+    expect(copRes.status).toBe(200);
+    expect(routedCalls[0]?.model).toBe('stack/space-habitat-engineer');
+
+    // 2. Complex /optimize routes to DeepSeek V4 Flash with reasoning_effort=none
+    const optRes = await fetch(`${url}/api/ai/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+      }),
+    });
+    expect(optRes.status).toBe(200);
+    const optJson = (await optRes.json()) as any;
+    expect(optJson.proposal.usage.model).toBe('deepseek-v4-flash');
+    expect(routedCalls[1]).toMatchObject({
+      model: 'deepseek-v4-flash',
+      reasoning_effort: 'none',
+    });
+
+    // 3. If DeepSeek fails, /optimize automatically falls back to primary Stack
+    failComplexModel = true;
+    const fbRes = await fetch(`${url}/api/ai/optimize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+      }),
+    });
+    expect(fbRes.status).toBe(200);
+    const fbJson = (await fbRes.json()) as any;
+    expect(fbJson.proposal.strategySummary).toContain('Fallback to Stack succeeded');
+    expect(fbJson.proposal.usage.model).toBe('stack/space-habitat-engineer');
+  });
+
+  it('supports local fine-tuned Ollama/vLLM mode without cloud API keys and normalizes /v1 URL suffixes', async () => {
+    const preset = HABITAT_PRESETS[0];
+    const urlsCalled: string[] = [];
+
+    const { app } = createApp({
+      config: makeTestConfig({
+        adaptionApiKey: '',
+        finetunedBaseUrl: 'http://127.0.0.1:11434/v1',
+        finetunedModel: 'space-habitat-qwen35-4b-ft',
+      }),
+      fetchImpl: async (input) => {
+        const u = String(input);
+        urlsCalled.push(u);
+        if (u.endsWith('/v1/models')) {
+          return new Response(
+            JSON.stringify({ data: [{ id: 'space-habitat-qwen35-4b-ft' }] }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: 'local-ft-1',
+            model: 'space-habitat-qwen35-4b-ft',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    answer: 'Local RTX 5060 fine-tuned model online with zero cloud credits.',
+                    findings: [],
+                    recommendedActions: [],
+                    references: ['NASA-STD-3001-V2-6.6'],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 550, completion_tokens: 80 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    const { server, url } = await startTestServer(app);
+    servers.push(server);
+
+    const stRes = await fetch(`${url}/api/ai/status`);
+    expect(stRes.status).toBe(200);
+    const stJson = (await stRes.json()) as any;
+    expect(stJson.mode).toBe('finetuned');
+    expect(stJson.activeModel).toBe('space-habitat-qwen35-4b-ft');
+    expect(stJson.adaptionReachable).toBe(true);
+
+    const copRes = await fetch(`${url}/api/ai/copilot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: 'Status check?',
+        mission: preset.mission,
+        zones: preset.zones,
+        activeDeck: 0,
+      }),
+    });
+    expect(copRes.status).toBe(200);
+    const copJson = (await copRes.json()) as any;
+    expect(copJson.usage.endpoint).toBe('finetuned');
+    expect(urlsCalled).toEqual([
+      'http://127.0.0.1:11434/v1/models',
+      'http://127.0.0.1:11434/v1/chat/completions',
+    ]);
+  });
 });

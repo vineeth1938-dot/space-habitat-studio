@@ -59,6 +59,24 @@ export const ADAPTION_MODEL_PRICING: Record<string, ModelPricingRate> = {
     outputPer1M: 4.4,
     contextLength: 786432,
   },
+  'nemotron-SEA-LION-v4.8-120b-a12b': {
+    inputPer1M: 0.08,
+    cachedInputPer1M: 0.016,
+    outputPer1M: 0.45,
+    contextLength: 262144,
+  },
+  'qwen-SEA-LION-v5-397b-a17b-plus': {
+    inputPer1M: 0.55,
+    cachedInputPer1M: 0.23,
+    outputPer1M: 3.5,
+    contextLength: 262144,
+  },
+  'deepseek-v4.1-flash-1017': {
+    inputPer1M: 0.045,
+    cachedInputPer1M: 0.0015,
+    outputPer1M: 0.14,
+    contextLength: 1048576,
+  },
 };
 
 export interface ServerConfig {
@@ -68,6 +86,9 @@ export interface ServerConfig {
   adaptionBaseUrl: string;
   adaptionModel: string;
   adaptionStackSlug: string;
+  adaptionRetrievalDatasetIds: string[];
+  adaptionReasoningEffort: 'none' | 'low' | 'high';
+  adaptionComplexModel: string;
   finetunedBaseUrl: string;
   finetunedModel: string;
   timeoutMs: number;
@@ -111,6 +132,16 @@ export function getServerConfig(overrides?: Partial<ServerConfig>): ServerConfig
         .filter(Boolean)
     : defaultOrigins;
 
+  const retrievalIds = process.env.ADAPTION_RETRIEVAL_DATASET_IDS
+    ? process.env.ADAPTION_RETRIEVAL_DATASET_IDS.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  const rawEffort = (process.env.ADAPTION_REASONING_EFFORT || '').trim().toLowerCase();
+  const adaptionReasoningEffort: 'none' | 'low' | 'high' =
+    rawEffort === 'low' || rawEffort === 'high' ? rawEffort : 'none';
+
   const base: ServerConfig = {
     host: process.env.HOST?.trim() || '127.0.0.1',
     port: parsePositiveInt(process.env.PORT, 8787, 1, 65535),
@@ -119,11 +150,14 @@ export function getServerConfig(overrides?: Partial<ServerConfig>): ServerConfig
       /\/+$/,
       ''
     ),
-    adaptionModel: process.env.ADAPTION_MODEL?.trim() || 'deepseek-v4-flash',
+    adaptionModel: process.env.ADAPTION_MODEL?.trim() || 'gemma-4-31b-it',
     adaptionStackSlug: process.env.ADAPTION_STACK_SLUG?.trim() || '',
+    adaptionRetrievalDatasetIds: retrievalIds,
+    adaptionReasoningEffort,
+    adaptionComplexModel: process.env.ADAPTION_COMPLEX_MODEL?.trim() || '',
     finetunedBaseUrl: (process.env.ADAPTION_FINETUNED_BASE_URL?.trim() || '').replace(/\/+$/, ''),
     finetunedModel: process.env.ADAPTION_FINETUNED_MODEL?.trim() || '',
-    timeoutMs: parsePositiveInt(process.env.ADAPTION_TIMEOUT_MS, 30000, 100, 120000),
+    timeoutMs: parsePositiveInt(process.env.ADAPTION_TIMEOUT_MS, 45000, 100, 120000),
     rateLimitPerMin: parsePositiveInt(process.env.ADAPTION_RATE_LIMIT_PER_MIN, 20, 1, 1000),
     dailyCreditBudget: parsePositiveFloat(process.env.ADAPTION_DAILY_CREDIT_BUDGET, 25, 0.1, 1250),
     allowedOrigins: envOrigins,
@@ -141,7 +175,7 @@ export function estimateTokenCredits(
   cachedInputTokens: number,
   outputTokens: number
 ): number {
-  const rate = ADAPTION_MODEL_PRICING[model] ?? ADAPTION_MODEL_PRICING['deepseek-v4-flash'];
+  const rate = ADAPTION_MODEL_PRICING[model] ?? ADAPTION_MODEL_PRICING['gemma-4-31b-it'];
   const uncachedIn = Math.max(0, inputTokens - cachedInputTokens);
   const credits =
     (uncachedIn / 1_000_000) * rate.inputPer1M +

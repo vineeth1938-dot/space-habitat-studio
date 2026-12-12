@@ -6,6 +6,7 @@ import {
   getHorizontalFootprintOverlapArea,
   getHullBounds,
   getRectOverlapArea,
+  getResolvedFootprint,
   getVerticalTransferShaft,
   isRectInsideHull,
   sanitizeMissionConfig,
@@ -225,10 +226,12 @@ export function buildStructuredCandidate(
     if (!z.locked && mission.gravity === '0g' && (z.rotation === 90 || z.rotation === 270)) {
       return clampZoneToHull(
         { ...z, width: z.height, height: z.width, rotation: 0 },
-        hull
+        hull,
+        { allowShrink: false, respectLocked: true }
       );
     }
-    return clampZoneToHull({ ...z }, hull);
+    if (z.locked) return { ...z };
+    return clampZoneToHull({ ...z }, hull, { allowShrink: false, respectLocked: true });
   });
 
   const xOrder: Record<string, number> = {
@@ -250,9 +253,19 @@ export function buildStructuredCandidate(
   const overflow: ZoneNode[] = [];
   const midY = depth / 2;
 
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  const resolved = getResolvedFootprint(hull);
+  const uBounds = resolved.usableBounds;
+  const startX = preset === 'legacy_hull' ? snapToGrid(wall + 0.25) : snapToGrid(uBounds.minX);
+  const endX = preset === 'legacy_hull' ? width - wall : uBounds.maxX;
+  const startY = preset === 'legacy_hull' ? snapToGrid(wall + 0.25) : snapToGrid(uBounds.minY);
+  const endY = preset === 'legacy_hull' ? depth - wall : uBounds.maxY;
+  const xStep = uBounds.width > 22 ? 0.5 : 0.25;
+  const yStep = 0.5;
+
   const findBestPoseOnDeck = (z: ZoneNode, d: number): ZoneNode | null => {
     if (z.type === 'airlock') {
-      const ax = snapToGrid(width - wall - z.width - 0.25);
+      const ax = snapToGrid(endX - z.width - (preset === 'legacy_hull' ? 0.25 : 0));
       const ay = snapToGrid(midY - z.height / 2);
       const airProbe: ZoneNode = { ...z, deck: d, x: ax, y: ay };
       if (
@@ -267,16 +280,16 @@ export function buildStructuredCandidate(
     let bestScore = Infinity;
 
     const yCandidates: number[] = [
-      snapToGrid(wall + 0.25),
-      snapToGrid(depth - wall - z.height - 0.25),
+      startY,
+      snapToGrid(endY - z.height - (preset === 'legacy_hull' ? 0.25 : 0)),
     ];
-    for (let gy = snapToGrid(wall + 0.25); gy <= depth - wall - z.height; gy += 0.5) {
+    for (let gy = startY; gy <= endY - z.height + 0.01; gy += yStep) {
       const sy = snapToGrid(gy);
       if (!yCandidates.includes(sy)) yCandidates.push(sy);
     }
 
     for (const sy of yCandidates) {
-      for (let tx = snapToGrid(wall + 0.25); tx <= width - wall - z.width; tx += 0.25) {
+      for (let tx = startX; tx <= endX - z.width + 0.01; tx += xStep) {
         const sx = snapToGrid(tx);
         if (!isRectInsideHull(sx, sy, z.width, z.height, hull)) continue;
         const probe: ZoneNode = { ...z, deck: d, x: sx, y: sy };
@@ -362,7 +375,9 @@ export function autoOptimizeLayout(
   const { hull } = mission;
   const rng = createRng(seed);
 
-  const clampedStart = zones.map((z) => clampZoneToHull({ ...z }, hull));
+  const clampedStart = zones.map((z) =>
+    z.locked ? { ...z } : clampZoneToHull({ ...z }, hull, { allowShrink: false, respectLocked: true })
+  );
   const structuredSeed = buildStructuredCandidate(mission, clampedStart);
 
   const candidates: ZoneNode[][] = hasCollisionOrOob(mission, clampedStart)
@@ -388,9 +403,22 @@ export function autoOptimizeLayout(
 
   let bestZones = zones.map((z) => ({ ...z }));
   let bestReport = beforeReport;
+  let bestInvalid = !beforeReport.geometryValid || hasCollisionOrOob(mission, zones);
   let totalIterations = 0;
 
-  const isBetterReport = (cand: EvaluationReport, ref: EvaluationReport): boolean => {
+  const isBetterReport = (
+    candZones: ZoneNode[],
+    cand: EvaluationReport,
+    ref: EvaluationReport,
+    refInvalid: boolean
+  ): boolean => {
+    const candInvalid = !cand.geometryValid || hasCollisionOrOob(mission, candZones);
+    // Higher score CANNOT override invalid geometry or collisions
+    if (candInvalid && !refInvalid) return false;
+    if (!candInvalid && refInvalid) return true;
+    // Higher score CANNOT break previously reachable emergency egress
+    if (ref.egress.overallReachable && !cand.egress.overallReachable) return false;
+    if (cand.egress.overallReachable && !ref.egress.overallReachable) return true;
     if (cand.score !== ref.score) return cand.score > ref.score;
     if (cand.criticalCount !== ref.criticalCount) return cand.criticalCount < ref.criticalCount;
     if (cand.warningCount !== ref.warningCount) return cand.warningCount < ref.warningCount;
@@ -399,9 +427,10 @@ export function autoOptimizeLayout(
 
   // Immediately check structured seed
   const seedRep = evaluateHabitat(mission, structuredSeed);
-  if (isBetterReport(seedRep, bestReport)) {
+  if (isBetterReport(structuredSeed, seedRep, bestReport, bestInvalid)) {
     bestReport = seedRep;
     bestZones = structuredSeed.map((z) => ({ ...z }));
+    bestInvalid = !seedRep.geometryValid || hasCollisionOrOob(mission, structuredSeed);
   }
 
   for (const startCandidate of candidates) {
@@ -434,7 +463,10 @@ export function autoOptimizeLayout(
           const radius = temp > 30 ? 3.25 : 1.25;
           const dx = snapToGrid((rng() * 2 - 1) * radius);
           const dy = snapToGrid((rng() * 2 - 1) * radius);
-          const moved = clampZoneToHull({ ...z, x: z.x + dx, y: z.y + dy }, hull);
+          const moved = clampZoneToHull({ ...z, x: z.x + dx, y: z.y + dy }, hull, {
+            allowShrink: false,
+            respectLocked: true,
+          });
 
           const collides =
             !isRectInsideHull(moved.x, moved.y, moved.width, moved.height, hull) ||
@@ -450,8 +482,14 @@ export function autoOptimizeLayout(
           if (pick2 !== pick && current[pick2].deck === z.deck) {
             const z2 = current[pick2];
             const prev2 = { ...z2 };
-            current[pick] = clampZoneToHull({ ...z, x: prev2.x, y: prev2.y }, hull);
-            current[pick2] = clampZoneToHull({ ...z2, x: prev.x, y: prev.y }, hull);
+            current[pick] = clampZoneToHull({ ...z, x: prev2.x, y: prev2.y }, hull, {
+              allowShrink: false,
+              respectLocked: true,
+            });
+            current[pick2] = clampZoneToHull({ ...z2, x: prev.x, y: prev.y }, hull, {
+              allowShrink: false,
+              respectLocked: true,
+            });
 
             if (hasCollisionOrOob(mission, current)) {
               current[pick] = prev;
@@ -489,7 +527,8 @@ export function autoOptimizeLayout(
                   ? 0
                   : (((z.rotation + 90) % 360) as 0 | 90 | 180 | 270),
             },
-            hull
+            hull,
+            { allowShrink: false, respectLocked: true }
           );
           const collides =
             !isRectInsideHull(rotated.x, rotated.y, rotated.width, rotated.height, hull) ||
@@ -519,9 +558,10 @@ export function autoOptimizeLayout(
     }
 
     const rep = evaluateHabitat(mission, localBest);
-    if (isBetterReport(rep, bestReport)) {
+    if (isBetterReport(localBest, rep, bestReport, bestInvalid)) {
       bestReport = rep;
       bestZones = localBest.map((z) => ({ ...z }));
+      bestInvalid = !rep.geometryValid || hasCollisionOrOob(mission, localBest);
     }
   }
 

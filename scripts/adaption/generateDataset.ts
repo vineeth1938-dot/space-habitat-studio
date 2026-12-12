@@ -6,6 +6,7 @@ import {
   buildHabitatEngineeringContext,
   buildHabitatFromNaturalSpec,
   generateDeterministicSafetyFindings,
+  validateActionBatch,
   validateAndSimulateAiAction,
 } from '../../src/engine/aiActionValidator';
 import { autoOptimizeLayout } from '../../src/engine/autoOptimize';
@@ -13,10 +14,12 @@ import {
   clampZoneToHull,
   getHullBounds,
   sanitizeMissionConfig,
+  sanitizeZoneNode,
   snapToGrid,
 } from '../../src/engine/hullMath';
 import { evaluateHabitat } from '../../src/engine/ruleEngine';
 import { evaluateStormShelterStress, getStormPreset } from '../../src/services/noaaSpaceWeather';
+import { AiProposedAction } from '../../src/types/ai';
 import { GravityRegime, HullType, MissionConfig, ZoneNode, ZoneType } from '../../src/types/habitat';
 
 export type DatasetTaskType = 'copilot_qa' | 'safety_audit' | 'layout_fix' | 'nl_to_spec';
@@ -52,7 +55,7 @@ interface ScenarioSeed {
 }
 
 const VERIFIED_SOURCES = [
-  'NASA-STD-3001 Vol 2 Rev C/D [V2 6078/6079] Acoustics',
+  'NASA-STD-3001 Vol 2 Rev C/D [V2 6078/6079] Acoustics (NC-40 sleep curve; studio heuristic ≤50 dBA continuous)',
   'NASA-STD-3001 Vol 2 [V2 6095] Radiation & TransHab Water-Wall',
   'NASA-STD-3001 Vol 2 §6.2 CO2 IMV Ventilation',
   'NASA-STD-3001 Vol 2 §7.4 Bio-Contamination Separation (≥3.0m)',
@@ -320,58 +323,117 @@ function buildRowsForScenario(
     expectedViolationIds: openViolations.map((v) => v.id),
   };
 
-  // 2. Task 3: Layout Optimization / Targeted Fix Proposal (run autoOptimizeLayout ONCE per scenario)
+  // 2. Task 3: Layout Optimization / Targeted Fix Proposal (run autoOptimizeLayout ONCE per scenario,
+  // then simulate & validate sequential actions so 100% of ground-truth trajectories pass validateActionBatch)
   const opt = autoOptimizeLayout(mission, zones, 42);
-  const movedZones: Array<Record<string, unknown>> = [];
+  const pendingMoves: Array<{ zoneId: string; action: AiProposedAction }> = [];
   for (const afterZ of opt.zones) {
     const beforeZ = zones.find((b) => b.id === afterZ.id);
     if (!beforeZ || beforeZ.locked) continue;
     const dx = Math.abs(afterZ.x - beforeZ.x);
     const dy = Math.abs(afterZ.y - beforeZ.y);
     if (afterZ.deck !== beforeZ.deck) {
-      movedZones.push({
-        type: 'move_zone_deck',
+      pendingMoves.push({
         zoneId: afterZ.id,
-        targetDeck: afterZ.deck,
-        x: afterZ.x,
-        y: afterZ.y,
-        reason: `Move ${afterZ.label} to Deck ${afterZ.deck + 1} for acoustic/bio isolation and corridor clearance.`,
+        action: {
+          type: 'move_zone_deck',
+          zoneId: afterZ.id,
+          targetDeck: afterZ.deck,
+          x: afterZ.x,
+          y: afterZ.y,
+          reason: `Move ${afterZ.label} to Deck ${afterZ.deck + 1} for acoustic/bio isolation and corridor clearance.`,
+        },
       });
     } else if (afterZ.rotation !== beforeZ.rotation) {
-      movedZones.push({
-        type: 'rotate_zone',
+      pendingMoves.push({
         zoneId: afterZ.id,
-        rotation: afterZ.rotation,
-        reason: `Align ${afterZ.label} to ${afterZ.rotation}° for 0g local-vertical consistency ([V2 8011]).`,
+        action: {
+          type: 'rotate_zone',
+          zoneId: afterZ.id,
+          rotation: afterZ.rotation,
+          reason: `Align ${afterZ.label} to ${afterZ.rotation}° for 0g local-vertical consistency ([V2 8011]).`,
+        },
       });
     } else if (dx > 0.25 || dy > 0.25) {
-      movedZones.push({
-        type: 'move_zone',
+      pendingMoves.push({
         zoneId: afterZ.id,
-        deck: afterZ.deck,
-        x: afterZ.x,
-        y: afterZ.y,
-        reason: `Reposition ${afterZ.label} to clear ≥1.0m central A* egress corridor & meet NASA-STD-3001 separation.`,
+        action: {
+          type: 'move_zone',
+          zoneId: afterZ.id,
+          deck: afterZ.deck,
+          x: afterZ.x,
+          y: afterZ.y,
+          reason: `Reposition ${afterZ.label} to clear ≥1.0m central A* egress corridor & meet NASA-STD-3001 separation.`,
+        },
       });
     }
-    if (movedZones.length >= 6) break;
   }
+
+  let simZones = structuredClone(zones);
+  const resolvedMoveZoneIds = new Set<string>();
+  const validatedMoves: AiProposedAction[] = [];
+
+  for (let pass = 0; pass < 3 && validatedMoves.length < 6; pass++) {
+    let madeProgress = false;
+    for (const cand of pendingMoves) {
+      if (validatedMoves.length >= 6) break;
+      if (resolvedMoveZoneIds.has(cand.zoneId)) continue;
+      const sim = validateAndSimulateAiAction(mission, simZones, cand.action, 0);
+      if (sim.valid && sim.previewZones) {
+        validatedMoves.push(sim.action);
+        simZones = sim.previewZones;
+        resolvedMoveZoneIds.add(cand.zoneId);
+        madeProgress = true;
+      }
+    }
+    if (!madeProgress) break;
+  }
+
+  if (validatedMoves.length === 0 && openViolations.length > 0) {
+    for (const v of openViolations.slice(0, 2)) {
+      const sim = validateAndSimulateAiAction(
+        mission,
+        simZones,
+        { type: 'apply_rule_fix', violationId: v.id, reason: v.recommendation },
+        0
+      );
+      if (
+        sim.valid &&
+        sim.previewZones &&
+        (sim.afterScore > sim.beforeScore || sim.resolvedViolationCount > 0)
+      ) {
+        validatedMoves.push(sim.action);
+        simZones = sim.previewZones;
+        break;
+      }
+    }
+  }
+
+  const batch = validateActionBatch(mission, zones, validatedMoves, 0);
+  const cleanProposedActions = batch.validatedActions.map((v) => v.action);
+  const batchAfterReport = evaluateHabitat(batch.finalMission, batch.finalZones);
 
   // Task 1: Copilot Q&A grounded in exact NASA-STD-3001 metrics
   const qSuitability = `Evaluate whether '${mission.name}' (${mission.hull.type}, ${mission.hull.diameter}m × ${mission.hull.length}m, ${mission.hull.decks} deck(s), ${mission.gravity}) is suitable for ${mission.crewSize} crew over ${mission.durationDays} days. Explain every blocking or warning issue and propose a validated fix if any rule fails.`;
   const firstOpen = openViolations[0];
-  let copilotAction: Record<string, unknown>[] = [];
+  let copilotAction: AiProposedAction[] = [];
   if (firstOpen) {
-    const val = validateAndSimulateAiAction(
-      mission,
-      zones,
-      { type: 'apply_rule_fix', violationId: firstOpen.id, reason: firstOpen.recommendation },
-      0
-    );
-    if (val.valid) {
-      copilotAction = [val.action];
-    } else if (movedZones[0]) {
-      copilotAction = [movedZones[0]];
+    if (cleanProposedActions[0]) {
+      const preferredVal = validateAndSimulateAiAction(mission, zones, cleanProposedActions[0], 0);
+      if (preferredVal.valid) {
+        copilotAction = [preferredVal.action];
+      }
+    }
+    if (copilotAction.length === 0) {
+      const fallbackVal = validateAndSimulateAiAction(
+        mission,
+        zones,
+        { type: 'apply_rule_fix', violationId: firstOpen.id, reason: firstOpen.recommendation },
+        0
+      );
+      if (fallbackVal.valid) {
+        copilotAction = [fallbackVal.action];
+      }
     }
   }
 
@@ -441,7 +503,15 @@ function buildRowsForScenario(
     metadata: baseMeta,
   });
 
-  // Task 3: Layout Optimization / Targeted Fix Proposal (uses `opt` computed above)
+  // Task 3: Layout Optimization / Targeted Fix Proposal (uses sequentially validated actions above)
+  const layoutSummary =
+    cleanProposedActions.length > 0 && batchAfterReport.score > rep.score
+      ? `Applied ${cleanProposedActions.length} validated action(s) improving Readiness Score from ${rep.score}/100 to ${batchAfterReport.score}/100 (open findings ${rep.criticalCount + rep.warningCount} → ${batchAfterReport.criticalCount + batchAfterReport.warningCount}, A* egress ${batchAfterReport.egress.overallReachable ? `${batchAfterReport.egress.worstCaseDistanceM.toFixed(1)}m` : 'blocked'}).${opt.afterReport.score > batchAfterReport.score ? ` Full Auto-Optimize can further reach ${opt.afterReport.score}/100.` : ''}`
+      : cleanProposedActions.length > 0
+        ? `Applied ${cleanProposedActions.length} validated geometry refinement(s) maintaining Readiness Score ${batchAfterReport.score}/100 while preserving collision-free separation.${opt.afterReport.score > batchAfterReport.score ? ` Coordinated full-deck Auto-Optimize can reach ${opt.afterReport.score}/100.` : ''}`
+        : opt.afterReport.score > rep.score
+          ? `Current deck packing requires coordinated multi-module Auto-Optimize to advance from ${rep.score}/100 to ${opt.afterReport.score}/100 without intermediate collisions.`
+          : `Layout already well-balanced (${rep.score}/100); crew quarters isolated and emergency A* corridors unobstructed.`;
 
   rows.push({
     id: `row-${++rowIndexRef.n}`,
@@ -456,16 +526,13 @@ function buildRowsForScenario(
       habitatContext: ctx,
     }),
     completion: JSON.stringify({
-      strategySummary:
-        opt.afterReport.score > rep.score
-          ? `Re-zoned habitat to improve Readiness Score from ${rep.score}/100 to ${opt.afterReport.score}/100, reducing open issues from ${rep.criticalCount + rep.warningCount} to ${opt.afterReport.criticalCount + opt.afterReport.warningCount} with ${opt.afterReport.egress.overallReachable ? `${opt.afterReport.egress.worstCaseDistanceM.toFixed(1)}m` : 'blocked'} A* egress.`
-          : `Layout already well-balanced (${rep.score}/100); minor perimeter refinements keep crew quarters isolated and corridors unobstructed.`,
+      strategySummary: layoutSummary,
       reasons: [
-        'Isolate noisy Exercise/ECLSS zones ≥5.5m or across decks from Crew Quarters (≤50 dBA [V2 6078/6079]).',
+        'Isolate noisy Exercise/ECLSS zones ≥5.5m or across decks from Crew Quarters ([V2 6078/6079] NC-40 sleep curve; studio ≤50 dBA heuristic).',
         'Maintain ≥3.0m Hygiene-to-Galley/Medical separation and open ≥1.0m central A* translation spine.',
         'Keep Stowage water mass within ≤1.25m of Storm Shelter/Quarters for +g/cm² SPE shielding.',
       ],
-      proposedActions: movedZones,
+      proposedActions: cleanProposedActions,
     }),
     metadata: baseMeta,
   });
@@ -579,6 +646,46 @@ export function generateHabitatDatasets(outputDir = path.resolve(process.cwd(), 
   const cleanTrain = dedupe(trainRows);
   const cleanEval = dedupe(evalRows);
 
+  // Independent verification pass: every action in copilot_qa & layout_fix must pass validateActionBatch (0% invalid)
+  let totalActionsChecked = 0;
+  let validActions = 0;
+  let invalidActions = 0;
+
+  for (const row of [...cleanTrain, ...cleanEval]) {
+    if (row.taskType !== 'copilot_qa' && row.taskType !== 'layout_fix') continue;
+    const promptObj = JSON.parse(row.prompt);
+    const completionObj = JSON.parse(row.completion);
+    const rawActions: unknown[] =
+      completionObj.recommendedActions ?? completionObj.proposedActions ?? [];
+    if (!Array.isArray(rawActions) || rawActions.length === 0) continue;
+
+    const ctx = promptObj?.habitatContext;
+    const mCfg = sanitizeMissionConfig({
+      ...ctx.mission,
+      hull: {
+        type: ctx.hull.type,
+        diameter: ctx.hull.diameterM,
+        length: ctx.hull.lengthM,
+        decks: ctx.hull.decks,
+        wallThickness: ctx.hull.wallThicknessM,
+      },
+    });
+    const zNodes = (ctx.zones || [])
+      .map((z: unknown, i: number) => sanitizeZoneNode(z, mCfg.hull, i))
+      .filter((z: ZoneNode | null): z is ZoneNode => z !== null);
+
+    const check = validateActionBatch(mCfg, zNodes, rawActions, 0);
+    totalActionsChecked += rawActions.length;
+    validActions += check.validatedActions.length;
+    invalidActions += check.rejectedActions.length;
+  }
+
+  if (invalidActions > 0) {
+    throw new Error(
+      `[Adaption Dataset Generator] Aborted: detected ${invalidActions}/${totalActionsChecked} invalid ground-truth actions.`
+    );
+  }
+
   const pilotTrain = cleanTrain.slice(0, Math.min(100, cleanTrain.length));
   const pilotEval = cleanEval.slice(0, Math.min(20, cleanEval.length));
 
@@ -608,6 +715,16 @@ export function generateHabitatDatasets(outputDir = path.resolve(process.cwd(), 
     return m;
   };
 
+  const actionValidationSummary = {
+    totalActionsChecked,
+    validActions,
+    invalidActions,
+    validityRatePct:
+      totalActionsChecked > 0
+        ? Number(((validActions / totalActionsChecked) * 100).toFixed(2))
+        : 100,
+  };
+
   const report = {
     generatedAtUtc: new Date().toISOString(),
     uniqueScenarios: allScenarios.length,
@@ -620,6 +737,7 @@ export function generateHabitatDatasets(outputDir = path.resolve(process.cwd(), 
       sftEval: cleanEval.length,
       meetsAutoScientistMin1000Rows: cleanTrain.length >= 1000,
     },
+    actionValidationSummary,
     distributions: {
       byTaskType: countBy([...cleanTrain, ...cleanEval], (r) => r.taskType),
       byGravity: countBy([...cleanTrain, ...cleanEval], (r) => r.metadata.gravity),
@@ -650,5 +768,6 @@ if (isMain) {
   console.log('[Adaption Dataset Generator] Completed:');
   console.log(JSON.stringify(report.counts, null, 2));
   console.log('Distributions:', JSON.stringify(report.distributions, null, 2));
+  console.log('Action validation summary:', JSON.stringify(report.actionValidationSummary, null, 2));
   console.log('Train/Eval scenario leakage:', report.trainEvalScenarioOverlapCount);
 }

@@ -65,7 +65,7 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
   const readiness =
     score >= 85
       ? {
-          label: 'Flight Ready',
+          label: 'High Design Score',
           cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
         }
       : score >= 60
@@ -296,6 +296,30 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
                   <span>•</span>
                   <span className="text-emerald-700">{report.passCount} Pass</span>
                   <span>• {report.computeTimeMs}ms</span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                  <span className="text-[var(--text-muted)]">
+                    Modeled design score — not flight certification
+                  </span>
+                  <span
+                    data-testid="resource-adequacy-pill"
+                    className={`px-1.5 py-0.5 rounded border font-mono-telemetry font-semibold max-w-full ${
+                      report.resources.status === 'adequate'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : report.resources.status === 'not_assessed'
+                          ? 'bg-slate-50 text-slate-700 border-slate-300'
+                          : 'bg-amber-50 text-amber-900 border-amber-300'
+                    }`}
+                  >
+                    Resources:{' '}
+                    {report.resources.status === 'not_assessed'
+                      ? 'Not Assessed'
+                      : report.resources.status === 'adequate'
+                        ? `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d OK`
+                        : report.resources.status === 'critical_shortfall'
+                          ? `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d Crit Shortfall`
+                          : `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d ${report.resources.status}`}
+                  </span>
                 </div>
               </div>
             </div>

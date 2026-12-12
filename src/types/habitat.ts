@@ -51,20 +51,104 @@ export type RuleCategory =
   | 'AIRFLOW'
   | 'RADIATION';
 
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type FootprintPresetId =
+  | 'legacy_hull'
+  | 'rectangle'
+  | 'rounded_rectangle'
+  | 'circle'
+  | 'ellipse'
+  | 'regular_polygon'
+  | 'l_shape'
+  | 't_shape'
+  | 'custom_polygon';
+
+export interface FootprintShapeConfig {
+  cornerRadiusM?: number;
+  polygonSides?: number;
+  wingRatio?: number;
+}
+
 export interface HullGeometry {
   type: HullType;
-  diameter: number; // meters
-  length: number; // meters (equals diameter for surface_dome)
-  decks: number; // 1 to 3
+  diameter: number; // meters (Y span / footprint height on 2D floorplan)
+  length: number; // meters (X span / footprint width on 2D floorplan; equals diameter for legacy dome/circle)
+  decks: number; // 1 to 5
   wallThickness: number; // meters
+  deckHeight?: number; // meters per deck (explicit override; defaults by hull type)
+  totalHeight?: number; // total height = deckHeight * decks (or dome zenith if legacy dome)
+  footprintPreset?: FootprintPresetId;
+  shapeConfig?: FootprintShapeConfig;
+  customOutline?: Point2D[];
+  holes?: Point2D[][];
+}
+
+export interface ResupplyEvent {
+  id: string;
+  day: number;
+  label: string;
+  oxygenKg: number;
+  potableWaterKg: number;
+  dryFoodKg: number;
+}
+
+export interface MissionResourcesConfig {
+  configured: boolean;
+  // Daily per-crewmember study assumptions (defaulting to NASA NTRS 20160005782 Table 1)
+  o2KgPerCmDay: number;
+  dryFoodKgPerCmDay: number;
+  drinkingFoodWaterKgPerCmDay: number;
+  hygieneFlushWaterKgPerCmDay: number;
+  co2KgPerCmDay: number;
+  // Initial stored inventories (kg)
+  storedOxygenKg: number;
+  storedPotableWaterKg: number;
+  storedDryFoodKg: number;
+  // Explicit hardware capacities & availability (an ECLSS room never grants unlimited capacity!)
+  o2GenerationCapacityKgPerDay: number;
+  o2GenerationAvailability: number; // 0..1
+  o2GenerationPowerKwPerKgDay: number; // studio heuristic (~0.35 kW per kg/d)
+  co2RemovalCapacityKgPerDay: number;
+  co2RemovalAvailability: number; // 0..1
+  co2RemovalPowerKw: number;
+  wastewaterCollectionFraction: number; // 0..1 of used water actually captured
+  waterRecoveryEfficiency: number; // 0..0.98 fraction of captured wastewater recovered (never defaulted to 98% automatically)
+  waterProcessingCapacityKgPerDay: number;
+  waterProcessingAvailability: number; // 0..1
+  waterProcessingPowerKw: number;
+  availableEclssPowerKw: number;
+  // Contingencies & logistics
+  emergencyReserveDays: number;
+  plannedOutageDays: number;
+  resupplyEvents: ResupplyEvent[];
 }
 
 export interface MissionConfig {
   name: string;
   crewSize: number; // 2 - 12
-  durationDays: number; // 30 - 1000
+  durationDays: number; // 1 - 1000
   gravity: GravityRegime;
   hull: HullGeometry;
+  resources?: MissionResourcesConfig;
+}
+
+export interface HullChangePreview {
+  proposedHull: HullGeometry;
+  valid: boolean;
+  errors: string[];
+  invalidZoneIds: string[];
+  lockedInvalidZoneIds: string[];
+  removedDeckZoneIds: string[];
+  relocatableZoneIds: string[];
+  unrelocatableZoneIds: string[];
+  beforeAreaM2: number;
+  afterAreaM2: number;
+  beforeVolumeM3: number;
+  afterVolumeM3: number;
 }
 
 export interface ZoneNode {
@@ -226,8 +310,88 @@ export interface IlluminanceReport {
   underlitZoneIds: string[];
 }
 
+export type ResourceAdequacyStatus =
+  | 'not_assessed'
+  | 'incomplete'
+  | 'adequate'
+  | 'deficit'
+  | 'critical_shortfall';
+
+export interface SubsystemEnduranceSummary {
+  subsystem: 'oxygen' | 'potable_water' | 'dry_food' | 'co2_removal';
+  label: string;
+  dailyGrossDemandKg: number;
+  dailyRecoveredOrGeneratedKg: number;
+  dailyNetDrawKg: number;
+  missionTotalDemandKg: number;
+  initialStoredKg: number;
+  resuppliedKg: number;
+  endingInventoryKg: number;
+  reserveRequiredKg: number;
+  reserveMet: boolean;
+  shortfallKg: number;
+  depletionDay: number | null;
+  supportedDays: number;
+  capacityKgPerDay: number;
+  effectiveCapacityKgPerDay: number;
+  capacityDeficitKgPerDay: number;
+}
+
+export interface ResourceWarning {
+  id: string;
+  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  subsystem: string;
+  title: string;
+  detail: string;
+  sourceRef?: string;
+}
+
+export interface MissionResourceReport {
+  status: ResourceAdequacyStatus;
+  assessed: boolean;
+  configured: boolean;
+  missionDays: number;
+  crewSize: number;
+  modeledSupportedDays: number;
+  limitingSubsystem: string;
+  reservesMet: boolean;
+  co2RemovalAdequate: boolean;
+  o2WaterFeedTotalKg: number;
+  recoveredWaterTotalKg: number;
+  powerDemandKw: number;
+  availableEclssPowerKw: number;
+  powerLimited: boolean;
+  initialCarriedConsumablesMassKg: number;
+  resuppliedConsumablesMassKg: number;
+  carriedConsumablesMassKg: number;
+  consumablesMassBasis: 'explicit_resource_model' | 'legacy_lumped_estimate';
+  subsystems: {
+    oxygen: SubsystemEnduranceSummary;
+    potableWater: SubsystemEnduranceSummary;
+    dryFood: SubsystemEnduranceSummary;
+    co2Removal: SubsystemEnduranceSummary;
+  };
+  warnings: ResourceWarning[];
+  unmodeledDependencies: string[];
+  assumptions: Array<{
+    parameter: string;
+    value: string;
+    basis: 'published_study_baseline' | 'studio_heuristic' | 'user_configured';
+    referenceId?: string;
+  }>;
+  references: Array<{
+    id: string;
+    title: string;
+    url?: string;
+  }>;
+}
+
 export interface EvaluationReport {
-  score: number; // 0 - 100
+  score: number; // 0 - 100 modeled design score (distinct from MissionResourceReport survival adequacy)
+  geometryValid: boolean;
+  geometryErrors: string[];
+  grossFootprintAreaM2: number;
+  usableFootprintAreaM2: number;
   grossVolumeM3: number;
   structureVolumeM3: number;
   equipmentVolumeM3: number;
@@ -237,6 +401,9 @@ export interface EvaluationReport {
   requiredNhvPerCrewM3: number;
   estimatedMassKg: number;
   estimatedLaunchCostM: number;
+  consumablesMassBasis: 'explicit_resource_model' | 'legacy_lumped_estimate';
+  conceptualLayoutNotice?: string;
+  resources: MissionResourceReport;
   violations: RuleViolation[];
   criticalCount: number;
   warningCount: number;
@@ -253,6 +420,7 @@ export interface EvaluationReport {
 }
 
 export interface LayoutSnapshot {
+  schemaVersion?: number;
   id: string;
   name: string;
   timestamp: number;

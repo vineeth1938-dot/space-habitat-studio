@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AiUsageTelemetry } from '../src/types/ai';
-import { ServerConfig, isConfiguredApiKey } from './config';
+import { ADAPTION_MODEL_PRICING, ServerConfig, isConfiguredApiKey } from './config';
 import { CreditBudgetTracker, redactSecrets } from './security';
 
 export type AdaptionErrorCode =
@@ -42,6 +42,8 @@ export interface StructuredCompletionParams<T> {
   userPrompt: string;
   temperature?: number;
   maxTokens?: number;
+  taskComplexity?: 'standard' | 'complex';
+  reasoningEffort?: 'none' | 'low' | 'high';
 }
 
 export interface StructuredCompletionResult<T> {
@@ -63,6 +65,27 @@ function extractJsonText(rawText: string): string {
     return trimmed.slice(firstBrace, lastBrace + 1);
   }
   return trimmed;
+}
+
+export function extractResponsesOutputText(rawBody: any): string {
+  if (typeof rawBody?.output_text === 'string' && rawBody.output_text.trim().length > 0) {
+    return rawBody.output_text;
+  }
+  if (Array.isArray(rawBody?.output)) {
+    const chunks: string[] = [];
+    for (const item of rawBody.output) {
+      if (item?.type === 'message' && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if ((part?.type === 'output_text' || typeof part?.text === 'string') && typeof part.text === 'string') {
+            chunks.push(part.text);
+          }
+        }
+      }
+    }
+    const joined = chunks.join('\n').trim();
+    if (joined.length > 0) return joined;
+  }
+  return '';
 }
 
 export class AdaptionClient {
@@ -87,7 +110,11 @@ export class AdaptionClient {
   getActiveModelId(): string {
     const mode = this.getMode();
     if (mode === 'finetuned') return this.config.finetunedModel;
-    if (mode === 'stack') return `stack:${this.config.adaptionStackSlug}`;
+    if (mode === 'stack') {
+      const slug = this.config.adaptionStackSlug.trim();
+      if (slug.startsWith('stack/') || slug.startsWith('stack:')) return slug;
+      return `stack/${slug}`;
+    }
     return this.config.adaptionModel;
   }
 
@@ -117,7 +144,9 @@ export class AdaptionClient {
     }
 
     const baseUrl =
-      mode === 'finetuned' ? this.config.finetunedBaseUrl : this.config.adaptionBaseUrl;
+      mode === 'finetuned'
+        ? this.config.finetunedBaseUrl.replace(/\/v1\/?$/, '')
+        : this.config.adaptionBaseUrl;
     const url =
       mode === 'finetuned' ? `${baseUrl}/v1/models` : `${baseUrl}/api/v1/models?type=hosted`;
 
@@ -213,16 +242,74 @@ export class AdaptionClient {
     }
 
     const t0 = Date.now();
-    const model = this.getActiveModelId();
+    const activeModel = this.getActiveModelId();
     const temperature = params.temperature ?? 0.15;
-    const maxTokens = params.maxTokens ?? 1400;
+    const requestedMaxTokens = params.maxTokens ?? 2400;
+    const complexModel = this.config.adaptionComplexModel?.trim();
 
-    if (mode === 'stack') {
-      return this.callResponsesApi(params, model, temperature, maxTokens, t0);
+    if (
+      params.taskComplexity === 'complex' &&
+      complexModel &&
+      complexModel !== activeModel &&
+      (mode === 'hosted' || mode === 'stack')
+    ) {
+      try {
+        return await this.executeForTarget(
+          params,
+          mode,
+          complexModel,
+          temperature,
+          requestedMaxTokens,
+          t0
+        );
+      } catch (err) {
+        if (
+          err instanceof AdaptionApiError &&
+          (err.code === 'ADAPTION_AUTH_FAILED' || err.code === 'ADAPTION_BUDGET_EXCEEDED')
+        ) {
+          throw err;
+        }
+        // Automatic fallback to primary configured Stack/model on complex-model error or timeout
+      }
+    }
+
+    return this.executeForTarget(params, mode, activeModel, temperature, requestedMaxTokens, t0);
+  }
+
+  private async executeForTarget<T>(
+    params: StructuredCompletionParams<T>,
+    mode: 'hosted' | 'stack' | 'finetuned',
+    targetModel: string,
+    temperature: number,
+    requestedMaxTokens: number,
+    t0: number
+  ): Promise<StructuredCompletionResult<T>> {
+    const isStackTarget =
+      targetModel.startsWith('stack/') ||
+      targetModel.startsWith('stack:') ||
+      (mode === 'stack' && targetModel === this.getActiveModelId());
+
+    const isReasoningModel = mode !== 'finetuned' && /deepseek|qwen3/i.test(targetModel);
+    const effort: 'none' | 'low' | 'high' | undefined =
+      params.reasoningEffort ??
+      (isReasoningModel ? this.config.adaptionReasoningEffort : undefined);
+
+    const minTokens =
+      isReasoningModel && effort && effort !== 'none'
+        ? 8192
+        : isReasoningModel
+          ? 3000
+          : requestedMaxTokens;
+    const maxTokens = Math.max(requestedMaxTokens, minTokens);
+
+    if (isStackTarget) {
+      return this.callResponsesApi(params, targetModel, temperature, maxTokens, effort, t0);
     }
 
     const baseUrl =
-      mode === 'finetuned' ? this.config.finetunedBaseUrl : this.config.adaptionBaseUrl;
+      mode === 'finetuned'
+        ? this.config.finetunedBaseUrl.replace(/\/v1\/?$/, '')
+        : this.config.adaptionBaseUrl;
     const endpointUrl =
       mode === 'finetuned'
         ? `${baseUrl}/v1/chat/completions`
@@ -235,52 +322,60 @@ export class AdaptionClient {
       headers.Authorization = `Bearer ${this.config.adaptionApiKey}`;
     }
 
-    const executeChatCall = async (useStrictSchema: boolean) => {
-      const responseFormat = useStrictSchema
-        ? {
-            type: 'json_schema',
-            json_schema: {
-              name: params.schemaName,
-              strict: true,
-              schema: params.jsonSchema,
-            },
-          }
-        : { type: 'json_object' };
-
-      const payload = {
-        model,
+    const executeChatCall = async (
+      reasoningEffortOpt: 'none' | 'low' | 'high' | undefined,
+      tokLimit: number
+    ) => {
+      const payload: Record<string, unknown> = {
+        model: targetModel,
         temperature,
-        max_tokens: maxTokens,
-        response_format: responseFormat,
+        max_tokens: tokLimit,
+        response_format: { type: 'json_object' },
+        ...(reasoningEffortOpt ? { reasoning_effort: reasoningEffortOpt } : {}),
         messages: [
           {
             role: 'system',
-            content: `${params.systemPrompt}\n\nRespond strictly with valid JSON matching the requested schema.`,
+            content: `${params.systemPrompt}\n\nRespond strictly with valid JSON only (no markdown fences) matching this JSON schema:\n${JSON.stringify(params.jsonSchema)}`,
           },
           { role: 'user', content: params.userPrompt },
         ],
       };
 
-      const res = await this.performFetch(endpointUrl, {
+      return this.performFetch(endpointUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
       });
-      return res;
     };
 
-    let response = await executeChatCall(true);
-    // Clean fallback to json_object if a specific hosted/finetuned backend rejects json_schema
+    let response = await executeChatCall(effort, maxTokens);
+    // Clean fallback without reasoning_effort if a specific backend rejects extra parameters
     if (response.status === 400 || response.status === 422) {
-      response = await executeChatCall(false);
+      response = await executeChatCall(undefined, maxTokens);
     }
 
     if (!response.ok) {
       await this.throwHttpError(response);
     }
 
-    const rawBody = await this.safeParseJsonResponse(response);
-    const contentText = rawBody?.choices?.[0]?.message?.content;
+    let rawBody = await this.safeParseJsonResponse(response);
+    let contentText = rawBody?.choices?.[0]?.message?.content;
+
+    // If reasoning consumed the completion budget leaving empty content, retry once cleanly
+    if (
+      (typeof contentText !== 'string' || contentText.trim().length === 0) &&
+      (rawBody?.choices?.[0]?.finish_reason === 'length' ||
+        Boolean(rawBody?.choices?.[0]?.message?.reasoning_content))
+    ) {
+      const fallbackEffort = isReasoningModel && effort && effort !== 'none' ? 'none' : effort;
+      const retryRes = await executeChatCall(fallbackEffort, Math.max(maxTokens, 8192));
+      if (!retryRes.ok) {
+        await this.throwHttpError(retryRes);
+      }
+      rawBody = await this.safeParseJsonResponse(retryRes);
+      contentText = rawBody?.choices?.[0]?.message?.content;
+    }
+
     if (typeof contentText !== 'string' || contentText.trim().length === 0) {
       throw new AdaptionApiError(
         'ADAPTION_INVALID_RESPONSE',
@@ -295,7 +390,7 @@ export class AdaptionClient {
     const cachedTokens = Number(rawBody?.usage?.prompt_tokens_details?.cached_tokens ?? 0) || 0;
     const outputTokens = Number(rawBody?.usage?.completion_tokens ?? 0) || 0;
     const credits = this.budgetTracker.recordUsage(
-      model,
+      targetModel,
       inputTokens,
       cachedTokens,
       outputTokens
@@ -304,7 +399,7 @@ export class AdaptionClient {
     return {
       data: parsedData,
       usage: {
-        model: String(rawBody?.model || model),
+        model: String(rawBody?.model || targetModel),
         endpoint: mode === 'finetuned' ? 'finetuned' : 'chat_completions',
         latencyMs: Date.now() - t0,
         inputTokens,
@@ -320,22 +415,42 @@ export class AdaptionClient {
     model: string,
     temperature: number,
     maxTokens: number,
+    reasoningEffort: 'none' | 'low' | 'high' | undefined,
     t0: number
   ): Promise<StructuredCompletionResult<T>> {
     const endpointUrl = `${this.config.adaptionBaseUrl}/api/v1/responses`;
+    const retrievalIds = this.config.adaptionRetrievalDatasetIds ?? [];
+    const retrievalHint =
+      retrievalIds.length > 0
+        ? '\n\nWhen available, use file_search ONLY to look up verified NASA-STD-3001 / HIDH thresholds and guidance—NEVER override live habitatContext zoneIds, violationIds, coordinates, or compliance scores.'
+        : '';
+
+    const requestBody: Record<string, unknown> = {
+      model,
+      instructions: `${params.systemPrompt}${retrievalHint}\n\nReturn strictly valid JSON only (no markdown fences) matching schema: ${JSON.stringify(params.jsonSchema)}`,
+      input: params.userPrompt,
+      temperature,
+      max_output_tokens: maxTokens,
+      ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+      ...(retrievalIds.length > 0
+        ? {
+            tools: [
+              {
+                type: 'file_search',
+                dataset_ids: retrievalIds,
+              },
+            ],
+          }
+        : {}),
+    };
+
     const res = await this.performFetch(endpointUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.config.adaptionApiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        instructions: `${params.systemPrompt}\n\nReturn strictly valid JSON only (no markdown fences) matching schema: ${JSON.stringify(params.jsonSchema)}`,
-        input: params.userPrompt,
-        temperature,
-        max_output_tokens: maxTokens,
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     if (!res.ok) {
@@ -343,12 +458,12 @@ export class AdaptionClient {
     }
 
     const rawBody = await this.safeParseJsonResponse(res);
-    const outputText = rawBody?.output_text;
-    if (typeof outputText !== 'string' || outputText.trim().length === 0) {
+    const outputText = extractResponsesOutputText(rawBody);
+    if (!outputText) {
       throw new AdaptionApiError(
         'ADAPTION_INVALID_RESPONSE',
         502,
-        'Adaption Responses API returned an empty output_text field.'
+        'Adaption Responses API returned no output_text content.'
       );
     }
 
@@ -357,7 +472,7 @@ export class AdaptionClient {
     const inputTokens = Number(rawBody?.usage?.input_tokens ?? 0) || 0;
     const cachedTokens = Number(rawBody?.usage?.input_tokens_details?.cached_tokens ?? 0) || 0;
     const outputTokens = Number(rawBody?.usage?.output_tokens ?? 0) || 0;
-    const pricingModel = this.config.adaptionModel;
+    const pricingModel = ADAPTION_MODEL_PRICING[model] ? model : this.config.adaptionModel;
     const credits = this.budgetTracker.recordUsage(
       pricingModel,
       inputTokens,

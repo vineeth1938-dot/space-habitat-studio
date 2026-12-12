@@ -163,6 +163,19 @@ export interface AiZoneChange {
   reason: string;
 }
 
+export interface AiHardConstraintCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface AiActionDecisionSummary {
+  actionSummary: string;
+  reason: string;
+  scoreDelta?: number;
+  rejectionReason?: string;
+}
+
 export interface AiProposalCandidate {
   id: string;
   title: string;
@@ -179,6 +192,19 @@ export interface AiProposalCandidate {
   remainingViolations: RuleViolation[];
   aiGuidedActionsApplied: number;
   aiGuidedActionsRejected: number;
+  deterministicBaseline?: {
+    score: number;
+    criticalCount: number;
+    warningCount: number;
+    worstEgressM: number;
+  };
+  optimizationWinner?: 'ai_seeded' | 'deterministic_math' | 'tied';
+  acceptedActions?: AiActionDecisionSummary[];
+  rejectedActions?: AiActionDecisionSummary[];
+  hardConstraintChecks?: AiHardConstraintCheck[];
+  resourceImpactSummary?: string;
+  sourceBackedNotes?: string[];
+  aiAdviceNotes?: string[];
   usage?: AiUsageTelemetry;
   disclaimer: string;
 }

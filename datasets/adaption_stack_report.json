@@ -1,0 +1,239 @@
+{
+  "generatedAtUtc": "2026-12-12T07:17:00.000Z",
+  "project": "Space Habitat Studio",
+  "branch": "feature/adaption-ai-integration",
+  "creditLedger": {
+    "initialGrant": 1250,
+    "remainingCreditsVerified": 1247.866542,
+    "totalActualCreditsSpent": 2.133458,
+    "remainingPct": 99.83,
+    "maxAuthorizedExpenditure": 150,
+    "minRequiredReserve": 1099
+  },
+  "adaptionResources": {
+    "adaptiveSourceDataset": {
+      "datasetId": "8825fd78-489d-438a-8b26-9a1769d4c7ce",
+      "name": "space_habitat_optimization",
+      "rows": 1384,
+      "status": "succeeded"
+    },
+    "pilotAdaptiveDataJob": {
+      "datasetId": "c9626c91-ab24-4a9c-b6c5-0ebb49193cd2",
+      "runId": "dataset-c9626c91-ab24-4a9c-b6c5-0ebb49193cd2-1797054958480",
+      "maxRows": 200,
+      "quotedCredits": 2,
+      "status": "succeeded",
+      "quality": {
+        "gradeBefore": "B",
+        "gradeAfter": "A",
+        "scoreBefore": 7,
+        "scoreAfter": 9.8,
+        "improvementPercent": 40,
+        "completionQualityBefore": 5.42,
+        "completionQualityAfter": 9.97,
+        "completionQualityGainPercent": 83.9,
+        "jsonIntegrityNote": "original_completion kept 100% valid JSON while enhanced_completion converted targets into prose Markdown; therefore SFT requires space-habitat-sft-raw."
+      }
+    },
+    "rawSftTrainingDataset": {
+      "datasetId": "08049a4a-8965-4074-87a0-0579ca8d48c5",
+      "name": "space-habitat-sft-raw",
+      "rows": 1384,
+      "status": "succeeded",
+      "csvColumns": [
+        "original_prompt",
+        "original_completion",
+        "enhanced_prompt",
+        "enhanced_completion"
+      ]
+    },
+    "knowledgeBaseRetrievalIndex": {
+      "datasetId": "0cf493d8-2420-421e-bbc6-8bf146cda15b",
+      "name": "space-habitat-nasa3001-kb",
+      "rows": 22,
+      "indexedColumns": [
+        "topic",
+        "standard_reference",
+        "original_prompt",
+        "original_completion"
+      ],
+      "indexStatus": "succeeded",
+      "indexingCreditsConsumed": 0
+    },
+    "hostedInferenceStack": {
+      "id": "2acb8801-b7e4-49fd-b911-36c6f7dd997a",
+      "name": "space-habitat-engineer",
+      "modelId": "stack/space-habitat-engineer",
+      "underlyingModel": "gemma-4-31b-it",
+      "status": "active",
+      "endpoint": "/api/v1/responses + file_search"
+    }
+  },
+  "autoScientistTraining": {
+    "activeRunsCount": 0,
+    "completedRunsCount": 1,
+    "experimentId": "7d4bc71b-ed5f-4750-a001-e1f20c6b591e",
+    "status": "succeeded",
+    "createdAtUtc": "2026-12-12T07:35:36.429Z",
+    "completedAtUtc": "2026-12-12T07:58:00.521Z",
+    "durationSeconds": 1344,
+    "iterationsCompleted": 1,
+    "maxIterations": 1,
+    "targetWinRate": 0.75,
+    "bestWinRate": 0.0326,
+    "downloadAvailable": true,
+    "downloadedArchiveBytes": 82380116,
+    "idempotencyKey": "starforge-qwen35-4b-raw1384-iter1",
+    "subscriptionsVerified": "GET /api/v1/subscription -> 200 [] (0 active paid plans)",
+    "trainerMetrics": {
+      "baseModel": "togethercomputer/Qwen3.5-4B",
+      "globalStep": 25,
+      "epoch": 1,
+      "initialTrainLoss": 1.38330078125,
+      "finalTrainLoss": 0.588623046875,
+      "minEvalLoss": 0.6219380497932434,
+      "loraR": 16,
+      "loraAlpha": 32,
+      "trainableModules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ]
+    },
+    "eligibleTrainingModelsCount": 17,
+    "launchedConfig": {
+      "model": "Qwen/Qwen3.5-4B",
+      "datasetId": "08049a4a-8965-4074-87a0-0579ca8d48c5",
+      "datasetRows": 1384,
+      "minRowsRequired": 1000,
+      "trainingMethod": "instruction",
+      "trainingType": "lora",
+      "nEpochs": 1,
+      "maxIterations": 1,
+      "batchSize": "max",
+      "augmentationDomainRows": 0,
+      "augmentationGeneralRows": 0,
+      "columnMapping": {
+        "prompt": "original_prompt",
+        "completion": "original_completion"
+      }
+    },
+    "localDeploymentCompatibilityVerdict": {
+      "ollamaVersion": "0.34.4",
+      "ollamaCreateError": "Error: LoRA adapters are no longer supported",
+      "huggingfaceBaseWeightsBytes": 9342907469,
+      "rtx5060VramMiB": 8151,
+      "pythonMlLibrariesInstalled": false,
+      "workaroundImplemented": "scripts/adaption/convertQwen35LoraToGguf.py (zero-dependency stdlib PEFT->GGUF v3 converter) + native CUDA 13 /usr/local/lib/ollama/llama-server reading existing 2.5 GB Ollama qwen3.5:4b GGUF blob with --lora.",
+      "decision": "Resolved local LoRA inference cleanly at 3,125 MiB VRAM and ~54 tok/s without downloading 9.34 GB weights; after controlled A/B benchmarking on pilot_eval, retain Hosted Adaption Inference Stack (stack/space-habitat-engineer) as primary demo runtime and keep CUDA 13 GGUF LoRA available via ADAPTION_FINETUNED_BASE_URL."
+    },
+    "deepSeekAutoScientistSupport": "Not eligible (HTTP 422 TRAINING_NOT_ELIGIBLE; 0 DeepSeek models in /api/v1/autoscientist/models). DeepSeek V4 Flash is hosted inference and Stack only."
+  },
+  "localLoRaDeploymentAndEval": {
+    "resolvedAtUtc": "2026-12-12T09:00:00.000Z",
+    "converterScript": "scripts/adaption/convertQwen35LoraToGguf.py",
+    "convertedGgufPath": "datasets/checkpoints/qwen35-4b-iter1/qwen35-4b-iter1-lora.gguf",
+    "convertedGgufBytes": 84952256,
+    "convertedTensorsCount": 256,
+    "convertedLoraPairsCount": 128,
+    "loraRank": 16,
+    "loraAlpha": 32,
+    "vulkanProbe": {
+      "binary": "llama-b13171-bin-ubuntu-vulkan-x64.tar.gz (36.9 MB)",
+      "vramMiB": 3262,
+      "finding": "Loaded cleanly on Vulkan1 RTX 5060, but prompt prefill ran slowly at 5.08 tok/s (~78% CPU); pivoted to existing native CUDA 13 runner."
+    },
+    "nativeCuda13Runtime": {
+      "binary": "/usr/local/lib/ollama/llama-server (executed read-only with /usr/local/lib/ollama/cuda_v13)",
+      "baseBlob": "Ollama qwen3.5:4b Q4_K_M GGUF (2.5 GB, reused read-only)",
+      "flags": "--device CUDA0 -ngl 99 -np 1 -c 8192 --jinja --reasoning off --reasoning-budget 0",
+      "loraActiveConfirmedViaApi": "GET /lora-adapters -> scale 1.0",
+      "vramUntunedMiB": 3043,
+      "vramFineTunedMiB": 3125,
+      "freeVramMiB": 4583,
+      "systemRamAvailableGiB": 6.1,
+      "promptEvalTokensPerSec": "1650-2156",
+      "decodeTokensPerSec": "52.5-58.8"
+    },
+    "identicalPilot20Comparison": {
+      "evalFile": "datasets/pilot_eval.jsonl",
+      "rowsEvaluated": 20,
+      "untunedControl": {
+        "model": "qwen3.5-4b-untuned-gguf",
+        "jsonSchemaReliabilityPct": 100,
+        "problemIdentificationF1": 0.922,
+        "totalActionsProposed": 39,
+        "validActionsCount": 17,
+        "validatorApprovedActionPct": 43.6,
+        "meanScoreDelta": -0.38,
+        "medianLatencyMs": 12925,
+        "credits": 0
+      },
+      "fineTunedLoRA": {
+        "model": "qwen3.5-4b-ft-lora-gguf",
+        "jsonSchemaReliabilityPct": 100,
+        "problemIdentificationF1": 0.922,
+        "totalActionsProposed": 40,
+        "validActionsCount": 21,
+        "validatorApprovedActionPct": 52.5,
+        "meanScoreDelta": 2.67,
+        "medianLatencyMs": 12662,
+        "credits": 0
+      },
+      "delta": {
+        "validatorApprovedActionPctPp": 8.9,
+        "meanScoreDeltaPoints": 3.05,
+        "medianLatencyMs": -263
+      }
+    },
+    "bestWinRateRootCauseAnalysis": "AutoScientist best_win_rate (0.0326 vs togethercomputer/Qwen3.5-4B) reflects pairwise automated preference judging on raw prompts without API JSON schema enforcement. After 1 epoch (25 optimizer steps on 1,384 compact 167-507 char JSON completions), raw LoRA outputs exhibited occasional key drift (summary/suggestions instead of strategySummary/proposedActions) and invented section codes (§3.2.2) versus verbose stock explanations. Yet under identical schema-guided evals + deterministic geometry validation (pilot_eval 20 rows), LoRA raised valid spatial actions from 43.6% to 52.5% (+8.9 pp) and mean readiness score delta from -0.38 to +2.67.",
+    "finalIntegrationDecision": "Keep Hosted Adaption Inference Stack (stack/space-habitat-engineer) as primary production/demo runtime because it leads across 40 unseen scenarios (62.0% valid actions, +9.28 mean score delta, 7,227ms latency, grounded NASA-STD-3001 RAG citations) and needs no separate local GPU server. Converted GGUF LoRA + scripts/adaption/convertQwen35LoraToGguf.py remain ready for optional 0-credit local serving via ADAPTION_FINETUNED_BASE_URL."
+  },
+  "deepSeekV4FlashInvestigation": {
+    "modelsListed": [
+      "deepseek-v4-flash",
+      "deepseek-v4.1-flash-1017"
+    ],
+    "pricingPer1MTokensCredits": {
+      "input": 0.045,
+      "cachedInput": 0.0015,
+      "output": 0.14,
+      "contextLength": 1048576
+    },
+    "emptyResponseRootCause": "Default reasoning spent ~2,700+ chain-of-thought tokens, exhausting our earlier 2,400 max_tokens cap with finish_reason='length'. Parameters 'thinking' and 'chat_template_kwargs' are rejected (HTTP 400 invalid_request).",
+    "verifiedFix": "Chat reasoning_effort='none' / Responses reasoning={effort:'none'} disables CoT (0 reasoning tokens, 100% JSON schema reliability on 20-row pilot_eval); reasoning_effort='low' succeeds only when max_tokens>=8192 (24.1s Chat / 41.8s streamed Responses on single real habitat prompt).",
+    "headToHeadSummary": {
+      "pilot20Row": {
+        "model": "deepseek-v4-flash",
+        "reasoningEffort": "none",
+        "jsonSchemaReliabilityPct": 100,
+        "problemIdentificationF1": 0.972,
+        "validatorApprovedActionPct": 50,
+        "meanScoreDelta": -11.71,
+        "medianLatencyMs": 6708,
+        "totalCreditsConsumed": 0.004423
+      },
+      "recommendation": "Keep hosted Inference Stack stack/space-habitat-engineer (gemma-4-31b-it + NASA-STD-3001 RAG) as primary interactive model (62.0%-67.3% valid actions, +9.28 to +16.05 score deltas on 40-row sft_eval), with backend support for optional ADAPTION_COMPLEX_MODEL routing and ADAPTION_REASONING_EFFORT=none."
+    }
+  },
+  "localRtx5060Deployment": {
+    "gpu": "NVIDIA RTX 5060 Laptop GPU (8,151 MiB VRAM)",
+    "runtime": "Ollama qwen3.5:4b (d8b0f5e9760c, 3.3 GB quantized, think:false, num_ctx:8192)",
+    "measuredVramMiB": 3987,
+    "freeVramMiB": 3722,
+    "gpuOffloadPct": 100,
+    "coldLoadMs": 11059,
+    "eval40RowSftEval": {
+      "jsonSchemaReliabilityPct": 97.5,
+      "problemIdentificationF1": 0.975,
+      "validatorApprovedActionPct": 50,
+      "meanScoreDelta": 7.25,
+      "medianLatencyMs": 12498,
+      "totalCreditsConsumed": 0
+    }
+  }
+}

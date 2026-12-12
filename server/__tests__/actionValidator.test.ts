@@ -146,4 +146,54 @@ describe('Independent AI Action Validator & Geometry Guardrails', () => {
     expect((ctx.mission as any).crewSize).toBe(6);
     expect((ctx.zones as any[]).length).toBe(built.zones.length);
   });
+
+  it('verifies 27 -> 100 acoustic fix integrity on Cramped Faulty Baseline (no deleted zones, no overlaps, no loopholes)', () => {
+    const preset = HABITAT_PRESETS[0]; // Cramped Faulty Baseline (Demo)
+    expect(preset.zones.length).toBe(10);
+
+    const beforeRep = evaluateHabitat(preset.mission, preset.zones);
+    expect(beforeRep.score).toBe(27);
+
+    const res = validateAndSimulateAiAction(
+      preset.mission,
+      preset.zones,
+      {
+        type: 'apply_rule_fix',
+        violationId: 'acoustic-ex-1-cq-1',
+        reason: 'Separate Exercise & ARED bay from Crew Quarters A on Deck 1',
+      },
+      0
+    );
+
+    expect(res.valid).toBe(true);
+    expect(res.beforeScore).toBe(27);
+    expect(res.afterScore).toBe(100);
+    expect(res.actionSummary).toContain('Repacked Deck 1');
+    expect(res.previewZones).toBeDefined();
+
+    const afterZones = res.previewZones!;
+    expect(afterZones.length).toBe(preset.zones.length);
+
+    // Every original zone ID and type is retained intact with positive bounds inside hull & zero collisions
+    for (const orig of preset.zones) {
+      const updated = afterZones.find((z) => z.id === orig.id);
+      expect(updated, `Missing original zone ${orig.id}`).toBeDefined();
+      expect(updated!.type).toBe(orig.type);
+      expect(updated!.width).toBeGreaterThan(0);
+      expect(updated!.height).toBeGreaterThan(0);
+      expect(isRectInsideHull(updated!.x, updated!.y, updated!.width, updated!.height, preset.mission.hull)).toBe(true);
+    }
+
+    for (let i = 0; i < afterZones.length; i++) {
+      for (let j = i + 1; j < afterZones.length; j++) {
+        expect(getRectOverlapArea(afterZones[i], afterZones[j])).toBeLessThanOrEqual(0.02);
+      }
+    }
+
+    const afterRep = evaluateHabitat(preset.mission, afterZones);
+    expect(afterRep.score).toBe(100);
+    expect(afterRep.criticalCount).toBe(0);
+    expect(afterRep.warningCount).toBe(0);
+    expect(afterRep.egress.overallReachable).toBe(true);
+  });
 });

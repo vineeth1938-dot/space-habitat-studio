@@ -257,6 +257,40 @@ export const CompareView: React.FC = () => {
       specialDelta: egressSpecialDelta,
     },
     {
+      label: 'Usable Footprint Area',
+      aVal: `${leftSnap.report.usableFootprintAreaM2.toFixed(1)} m² (${leftSnap.mission.hull.footprintPreset ?? 'legacy'})`,
+      bVal: `${rightSnap.report.usableFootprintAreaM2.toFixed(1)} m² (${rightSnap.mission.hull.footprintPreset ?? 'legacy'})`,
+      delta: Number(
+        (
+          rightSnap.report.usableFootprintAreaM2 - leftSnap.report.usableFootprintAreaM2
+        ).toFixed(1)
+      ),
+      unit: 'm²',
+      higherIsBetter: true,
+    },
+    {
+      label: 'Resource Endurance (Modeled)',
+      aVal:
+        leftSnap.report.resources?.assessed
+          ? `${leftSnap.report.resources.modeledSupportedDays}/${leftSnap.report.resources.missionDays}d (${leftSnap.report.resources.status})`
+          : 'Not Assessed',
+      bVal:
+        rightSnap.report.resources?.assessed
+          ? `${rightSnap.report.resources.modeledSupportedDays}/${rightSnap.report.resources.missionDays}d (${rightSnap.report.resources.status})`
+          : 'Not Assessed',
+      delta:
+        leftSnap.report.resources?.assessed && rightSnap.report.resources?.assessed
+          ? Number(
+              (
+                rightSnap.report.resources.modeledSupportedDays -
+                leftSnap.report.resources.modeledSupportedDays
+              ).toFixed(1)
+            )
+          : 0,
+      unit: 'd',
+      higherIsBetter: true,
+    },
+    {
       label: 'Estimated Pressurized Mass',
       aVal: `${leftSnap.report.estimatedMassKg.toLocaleString()} kg`,
       bVal: `${rightSnap.report.estimatedMassKg.toLocaleString()} kg`,
@@ -355,7 +389,7 @@ export const CompareView: React.FC = () => {
           <button
             type="button"
             onClick={() => downloadJudgeComparisonPng(leftSnap, rightSnap)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--text-primary)] hover:bg-slate-800 text-white text-xs font-medium cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shadow-xs transition-colors"
             title="Download High-DPI Judge Summary Scorecard (PNG)"
           >
             <Download className="w-3.5 h-3.5" />
@@ -383,7 +417,7 @@ export const CompareView: React.FC = () => {
         >
           <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
             <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-              Readiness Score Delta
+              Modeled Design Score Delta
             </div>
             <div className="mt-1 flex items-baseline gap-2 font-mono-telemetry">
               <span className="text-lg font-bold text-[var(--text-primary)]">
@@ -460,6 +494,40 @@ export const CompareView: React.FC = () => {
             <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
               {leftOpenViolations} open → {rightOpenViolations} open ({rightSnap.report.criticalCount}{' '}
               Crit)
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)] sm:col-span-1 xl:col-span-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Usable Footprint Area
+            </div>
+            <div className="mt-1 font-mono-telemetry text-sm font-bold text-[var(--text-primary)]">
+              {leftSnap.report.usableFootprintAreaM2.toFixed(1)} m² →{' '}
+              {rightSnap.report.usableFootprintAreaM2.toFixed(1)} m²
+            </div>
+            <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
+              {leftSnap.mission.hull.footprintPreset ?? 'legacy'} →{' '}
+              {rightSnap.mission.hull.footprintPreset ?? 'legacy'}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)] sm:col-span-1 xl:col-span-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Resource Endurance (Modeled)
+            </div>
+            <div className="mt-1 font-mono-telemetry text-sm font-bold text-[var(--text-primary)]">
+              {leftSnap.report.resources?.assessed
+                ? `${leftSnap.report.resources.modeledSupportedDays}/${leftSnap.report.resources.missionDays}d`
+                : 'Not Assessed'}{' '}
+              →{' '}
+              {rightSnap.report.resources?.assessed
+                ? `${rightSnap.report.resources.modeledSupportedDays}/${rightSnap.report.resources.missionDays}d`
+                : 'Not Assessed'}
+            </div>
+            <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
+              {rightSnap.report.resources?.assessed
+                ? `Status: ${rightSnap.report.resources.status.replace('_', ' ')}`
+                : 'Separate from modeled design score'}
             </div>
           </div>
         </div>

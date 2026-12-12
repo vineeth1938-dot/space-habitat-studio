@@ -162,10 +162,10 @@ export const App: React.FC = () => {
                     <Floorplan2D />
                   </ErrorBoundary>
 
-                  {/* Idea C: Rounded Frosted-White Live 3D Picture-in-Picture Corner Card (~320x200px) */}
+                  {/* Idea C: Rounded Frosted-White Live 3D Picture-in-Picture Corner Card */}
                   <div
                     data-testid="pip-3d-card"
-                    className="hidden sm:block absolute bottom-3.5 right-3.5 z-20 w-[320px] h-[200px] rounded-2xl p-1.5 frosted-pill shadow-lg"
+                    className="hidden sm:block absolute bottom-3 right-3 z-20 w-[248px] h-[156px] xl:w-[292px] xl:h-[184px] rounded-2xl p-1.5 frosted-pill shadow-lg"
                   >
                     <div className="w-full h-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-slate-900/5">
                       <ErrorBoundary panelName="Live 3D Corner Preview">

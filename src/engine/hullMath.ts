@@ -1,7 +1,53 @@
-import { CustomZoneSpec, HullGeometry, MissionConfig, ZoneNode } from '../types/habitat';
+import {
+  CustomZoneSpec,
+  FootprintPresetId,
+  HullChangePreview,
+  HullGeometry,
+  MissionConfig,
+  Point2D,
+  ZoneNode,
+} from '../types/habitat';
 import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
+import {
+  findInteriorAnchor,
+  GEOMETRY_LIMITS,
+  isRectInsidePolygonWithHoles,
+  minClearanceInPolygon,
+  pointInPolygonWithHoles,
+  ResolvedFootprint,
+  resolveFootprintFromHull,
+} from './polygonGeometry';
+import { evaluateMissionResources } from './resourcesEngine';
 
 export const GRID_STEP = 0.25;
+
+const FOOTPRINT_CACHE = new Map<string, ResolvedFootprint>();
+
+function footprintCacheKey(hull: HullGeometry): string {
+  return JSON.stringify([
+    hull.type,
+    hull.diameter,
+    hull.length,
+    hull.wallThickness,
+    hull.footprintPreset ?? 'legacy_hull',
+    hull.shapeConfig ?? null,
+    hull.customOutline ?? null,
+    hull.holes ?? null,
+  ]);
+}
+
+export function getResolvedFootprint(hull: HullGeometry): ResolvedFootprint {
+  const key = footprintCacheKey(hull);
+  const hit = FOOTPRINT_CACHE.get(key);
+  if (hit) return hit;
+  const computed = resolveFootprintFromHull(hull);
+  if (FOOTPRINT_CACHE.size > 96) {
+    const firstKey = FOOTPRINT_CACHE.keys().next().value;
+    if (firstKey !== undefined) FOOTPRINT_CACHE.delete(firstKey);
+  }
+  FOOTPRINT_CACHE.set(key, computed);
+  return computed;
+}
 
 export function clampFinite(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -14,29 +60,233 @@ export function snapToGrid(value: number, step: number = GRID_STEP): number {
   return Math.round(value / step) * step;
 }
 
-export function sanitizeMissionConfig(mission: MissionConfig): MissionConfig {
-  const hullType = mission.hull?.type ?? 'rigid_cylinder';
-  const diameter = Number(clampFinite(mission.hull?.diameter ?? 6.0, 4.2, 14.0).toFixed(2));
-  const length =
-    hullType === 'surface_dome'
-      ? diameter
-      : Number(clampFinite(mission.hull?.length ?? 12.0, 6.0, 22.0).toFixed(2));
-  const decks = Math.round(clampFinite(mission.hull?.decks ?? 1, 1, 3));
-  const wallThickness = Number(clampFinite(mission.hull?.wallThickness ?? 0.25, 0.15, 0.6).toFixed(2));
+function sanitizePointList(raw: unknown): Point2D[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const pts: Point2D[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return undefined;
+    const x = Number((item as { x?: unknown }).x);
+    const y = Number((item as { y?: unknown }).y);
+    pts.push({ x, y });
+  }
+  return pts;
+}
 
-  return {
+const VALID_FOOTPRINT_PRESETS = new Set<FootprintPresetId>([
+  'legacy_hull',
+  'rectangle',
+  'rounded_rectangle',
+  'circle',
+  'ellipse',
+  'regular_polygon',
+  'l_shape',
+  't_shape',
+  'custom_polygon',
+]);
+
+export function sanitizeHullGeometry(rawHull: Partial<HullGeometry> | undefined): HullGeometry {
+  const hullType =
+    rawHull?.type === 'inflatable' || rawHull?.type === 'surface_dome'
+      ? rawHull.type
+      : 'rigid_cylinder';
+
+  const footprintPreset: FootprintPresetId =
+    rawHull?.footprintPreset && VALID_FOOTPRINT_PRESETS.has(rawHull.footprintPreset)
+      ? rawHull.footprintPreset
+      : 'legacy_hull';
+
+  const diameter = Number(
+    clampFinite(
+      rawHull?.diameter ?? 6.0,
+      GEOMETRY_LIMITS.minSpanM,
+      GEOMETRY_LIMITS.maxSpanM
+    ).toFixed(2)
+  );
+  const lengthRaw =
+    (footprintPreset === 'legacy_hull' && hullType === 'surface_dome') ||
+    footprintPreset === 'circle'
+      ? diameter
+      : (rawHull?.length ?? 12.0);
+  const length = Number(
+    clampFinite(lengthRaw, GEOMETRY_LIMITS.minSpanM, GEOMETRY_LIMITS.maxSpanM).toFixed(2)
+  );
+  const decks = Math.round(
+    clampFinite(rawHull?.decks ?? 1, GEOMETRY_LIMITS.minDecks, GEOMETRY_LIMITS.maxDecks)
+  );
+  const wallThickness = Number(
+    clampFinite(
+      rawHull?.wallThickness ?? 0.25,
+      GEOMETRY_LIMITS.minWallThicknessM,
+      GEOMETRY_LIMITS.maxWallThicknessM
+    ).toFixed(2)
+  );
+
+  const out: HullGeometry = {
+    type: hullType,
+    diameter,
+    length,
+    decks,
+    wallThickness,
+  };
+
+  if (footprintPreset !== 'legacy_hull') {
+    out.footprintPreset = footprintPreset;
+  }
+
+  if (typeof rawHull?.deckHeight === 'number' && Number.isFinite(rawHull.deckHeight)) {
+    out.deckHeight = Number(
+      clampFinite(
+        rawHull.deckHeight,
+        GEOMETRY_LIMITS.minDeckHeightM,
+        GEOMETRY_LIMITS.maxDeckHeightM
+      ).toFixed(2)
+    );
+    out.totalHeight = Number((out.deckHeight * decks).toFixed(2));
+  } else if (typeof rawHull?.totalHeight === 'number' && Number.isFinite(rawHull.totalHeight)) {
+    const inferredDeckH = Number(
+      clampFinite(
+        rawHull.totalHeight / decks,
+        GEOMETRY_LIMITS.minDeckHeightM,
+        GEOMETRY_LIMITS.maxDeckHeightM
+      ).toFixed(2)
+    );
+    out.deckHeight = inferredDeckH;
+    out.totalHeight = Number((inferredDeckH * decks).toFixed(2));
+  }
+
+  if (rawHull?.shapeConfig && typeof rawHull.shapeConfig === 'object') {
+    out.shapeConfig = {
+      ...(typeof rawHull.shapeConfig.cornerRadiusM === 'number' &&
+      Number.isFinite(rawHull.shapeConfig.cornerRadiusM)
+        ? {
+            cornerRadiusM: Number(
+              clampFinite(rawHull.shapeConfig.cornerRadiusM, 0.25, 10.0).toFixed(2)
+            ),
+          }
+        : {}),
+      ...(typeof rawHull.shapeConfig.polygonSides === 'number' &&
+      Number.isFinite(rawHull.shapeConfig.polygonSides)
+        ? { polygonSides: Math.round(clampFinite(rawHull.shapeConfig.polygonSides, 3, 12)) }
+        : {}),
+      ...(typeof rawHull.shapeConfig.wingRatio === 'number' &&
+      Number.isFinite(rawHull.shapeConfig.wingRatio)
+        ? { wingRatio: Number(clampFinite(rawHull.shapeConfig.wingRatio, 0.3, 0.75).toFixed(2)) }
+        : {}),
+    };
+  }
+
+  const customOutline = sanitizePointList(rawHull?.customOutline);
+  if (customOutline && customOutline.length > 0) {
+    out.customOutline = customOutline;
+  }
+
+  if (Array.isArray(rawHull?.holes) && rawHull.holes.length > 0) {
+    const holes = rawHull.holes
+      .map((h) => sanitizePointList(h))
+      .filter((h): h is Point2D[] => Boolean(h && h.length > 0));
+    if (holes.length > 0) out.holes = holes;
+  }
+
+  return out;
+}
+
+export function sanitizeMissionConfig(mission: MissionConfig): MissionConfig {
+  const hull = sanitizeHullGeometry(mission.hull);
+  const out: MissionConfig = {
     name: (mission.name || 'Space Habitat').slice(0, 80),
-    crewSize: Math.round(clampFinite(mission.crewSize, 2, 12)),
-    durationDays: Math.round(clampFinite(mission.durationDays, 30, 1000)),
+    crewSize: Math.round(clampFinite(mission.crewSize, 1, 16)),
+    durationDays: Math.round(clampFinite(mission.durationDays, 1, 1500)),
     gravity:
       mission.gravity === '1/6g' || mission.gravity === '3/8g' ? mission.gravity : '0g',
-    hull: {
-      type: hullType,
-      diameter,
-      length,
-      decks,
-      wallThickness,
-    },
+    hull,
+  };
+  if (mission.resources && typeof mission.resources === 'object') {
+    out.resources = structuredClone(mission.resources);
+  }
+  return out;
+}
+
+/**
+ * Explicitly validates user-submitted hull measurements and polygons without silently clamping
+ * out-of-range / non-finite / invalid custom shapes into a fallback rectangle.
+ */
+export function validateHullEditInput(raw: Partial<HullGeometry>): {
+  valid: boolean;
+  errors: string[];
+  hull: HullGeometry;
+  resolved: ResolvedFootprint;
+} {
+  const errors: string[] = [];
+  const checkRange = (label: string, val: unknown, min: number, max: number) => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      errors.push(`${label} must be a finite number.`);
+    } else if (val < min || val > max) {
+      errors.push(`${label} (${val}) must be between ${min} and ${max}.`);
+    }
+  };
+
+  if (raw.diameter !== undefined) {
+    checkRange('Width / Diameter (m)', raw.diameter, GEOMETRY_LIMITS.minSpanM, GEOMETRY_LIMITS.maxSpanM);
+  }
+  if (raw.length !== undefined) {
+    checkRange('Length (m)', raw.length, GEOMETRY_LIMITS.minSpanM, GEOMETRY_LIMITS.maxSpanM);
+  }
+  if (raw.wallThickness !== undefined) {
+    checkRange(
+      'Wall thickness (m)',
+      raw.wallThickness,
+      GEOMETRY_LIMITS.minWallThicknessM,
+      GEOMETRY_LIMITS.maxWallThicknessM
+    );
+  }
+  if (raw.decks !== undefined) {
+    checkRange('Deck count', raw.decks, GEOMETRY_LIMITS.minDecks, GEOMETRY_LIMITS.maxDecks);
+    if (typeof raw.decks === 'number' && !Number.isInteger(raw.decks)) {
+      errors.push('Deck count must be a whole integer.');
+    }
+  }
+  if (raw.deckHeight !== undefined) {
+    checkRange(
+      'Deck height (m)',
+      raw.deckHeight,
+      GEOMETRY_LIMITS.minDeckHeightM,
+      GEOMETRY_LIMITS.maxDeckHeightM
+    );
+  }
+  if (raw.totalHeight !== undefined) {
+    const decks = Math.max(1, Math.round(Number(raw.decks ?? 1)));
+    checkRange(
+      'Habitat height (m)',
+      raw.totalHeight,
+      GEOMETRY_LIMITS.minDeckHeightM * decks,
+      GEOMETRY_LIMITS.maxDeckHeightM * decks
+    );
+  }
+
+  const hull = sanitizeHullGeometry(raw);
+  // Preserve exact raw wallThickness/customOutline/holes so invalid shapes fail explicitly
+  if (typeof raw.wallThickness === 'number') {
+    hull.wallThickness = raw.wallThickness;
+  }
+  if (Array.isArray(raw.customOutline)) {
+    hull.customOutline = raw.customOutline;
+  }
+  if (Array.isArray(raw.holes)) {
+    hull.holes = raw.holes;
+  }
+
+  const resolved = resolveFootprintFromHull(hull);
+  if (!resolved.valid) {
+    for (const err of resolved.errors) {
+      if (!errors.includes(err)) errors.push(err);
+    }
+  }
+
+  return {
+    valid: errors.length === 0 && resolved.valid,
+    errors,
+    hull,
+    resolved,
   };
 }
 
@@ -45,33 +295,64 @@ export interface HullBounds {
   depth: number; // Y span (m)
   wall: number;
   deckHeight: number;
+  totalHeight: number;
 }
 
 export function getHullBounds(hull: HullGeometry): HullBounds {
-  const width = hull.type === 'surface_dome' ? hull.diameter : hull.length;
-  const depth = hull.diameter;
   const safeDecks = Math.max(1, hull.decks);
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  let width: number;
+  let depth: number;
+
+  if (preset === 'legacy_hull') {
+    width = hull.type === 'surface_dome' ? hull.diameter : hull.length;
+    depth = hull.diameter;
+  } else {
+    const resolved = getResolvedFootprint(hull);
+    width = Math.max(GEOMETRY_LIMITS.minSpanM, resolved.bounds.width || hull.length);
+    depth = Math.max(GEOMETRY_LIMITS.minSpanM, resolved.bounds.depth || hull.diameter);
+  }
+
+  const defaultDeckHeight =
+    preset !== 'legacy_hull'
+      ? 2.5
+      : hull.type === 'surface_dome'
+        ? Math.max(2.2, Math.min(3.0, (hull.diameter * 0.55) / safeDecks))
+        : Math.max(2.2, Math.min(2.6, (hull.diameter * 0.85) / safeDecks));
+
   const deckHeight =
-    hull.type === 'surface_dome'
-      ? Math.max(2.2, Math.min(3.0, (hull.diameter * 0.55) / safeDecks))
-      : Math.max(2.2, Math.min(2.6, (hull.diameter * 0.85) / safeDecks));
+    typeof hull.deckHeight === 'number' && Number.isFinite(hull.deckHeight)
+      ? clampFinite(
+          hull.deckHeight,
+          GEOMETRY_LIMITS.minDeckHeightM,
+          GEOMETRY_LIMITS.maxDeckHeightM
+        )
+      : defaultDeckHeight;
+
   return {
     width,
     depth,
     wall: hull.wallThickness,
-    deckHeight,
+    deckHeight: Number(deckHeight.toFixed(2)),
+    totalHeight: Number((deckHeight * safeDecks).toFixed(2)),
   };
 }
 
 export function getHullCornerRadius(hull: HullGeometry): number {
+  if (hull.footprintPreset === 'rounded_rectangle') {
+    return Math.max(
+      0.25,
+      Math.min(Math.min(hull.length, hull.diameter) * 0.48, hull.shapeConfig?.cornerRadiusM ?? 1.25)
+    );
+  }
   if (hull.type === 'surface_dome') return hull.diameter / 2;
   if (hull.type === 'inflatable') return Math.min(hull.diameter * 0.24, 1.6);
   return Math.min(hull.diameter * 0.16, 0.9);
 }
 
 /**
- * Computes the automatically snapped vertical inter-deck transfer hatch / ladder shaft
- * aligned identically across Decks 1, 2, and 3 on multi-deck habitats.
+ * Computes the vertical inter-deck transfer hatch / ladder shaft
+ * inside the active hull's valid usable interior (avoiding holes & concave notches).
  */
 export function getVerticalTransferShaft(hull: HullGeometry): {
   x: number;
@@ -79,24 +360,40 @@ export function getVerticalTransferShaft(hull: HullGeometry): {
   radiusM: number;
 } {
   const { width, depth, wall } = getHullBounds(hull);
-  if (hull.type === 'surface_dome') {
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+
+  if (preset === 'legacy_hull' && (!hull.holes || hull.holes.length === 0)) {
+    if (hull.type === 'surface_dome') {
+      return {
+        x: snapToGrid(width / 2),
+        y: snapToGrid(depth / 2),
+        radiusM: 0.55,
+      };
+    }
     return {
-      x: snapToGrid(width / 2),
+      x: snapToGrid(Math.min(width / 2, wall + 0.75)),
       y: snapToGrid(depth / 2),
-      radiusM: 0.55,
+      radiusM: 0.5,
     };
   }
+
+  const resolved = getResolvedFootprint(hull);
+  const preferred =
+    hull.type === 'surface_dome' || preset === 'circle'
+      ? { x: snapToGrid(width / 2), y: snapToGrid(depth / 2) }
+      : {
+          x: snapToGrid(Math.min(resolved.usableBounds.maxX - 0.8, resolved.usableBounds.minX + 0.75)),
+          y: snapToGrid((resolved.usableBounds.minY + resolved.usableBounds.maxY) / 2),
+        };
+  const anchor = findInteriorAnchor(resolved.usableOuter, resolved.usableHoles, preferred, 0.65);
   return {
-    x: snapToGrid(Math.min(width / 2, wall + 0.75)),
-    y: snapToGrid(depth / 2),
+    x: snapToGrid(anchor.x),
+    y: snapToGrid(anchor.y),
     radiusM: 0.5,
   };
 }
 
-/**
- * Tests whether a 2D point (x, y) is inside the pressurized usable interior of the hull.
- */
-export function isPointInsideHull(
+function isPointInsideLegacyHull(
   x: number,
   y: number,
   hull: HullGeometry,
@@ -141,7 +438,36 @@ export function isPointInsideHull(
 }
 
 /**
+ * Tests whether a 2D point (x, y) is inside the pressurized usable interior of the hull.
+ */
+export function isPointInsideHull(
+  x: number,
+  y: number,
+  hull: HullGeometry,
+  extraInset = 0
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  const hasHoles = Boolean(hull.holes && hull.holes.length > 0);
+
+  if (preset === 'legacy_hull' && !hasHoles) {
+    return isPointInsideLegacyHull(x, y, hull, extraInset);
+  }
+
+  const resolved = getResolvedFootprint(hull);
+  if (!resolved.valid) return false;
+  if (!pointInPolygonWithHoles(x, y, resolved.usableOuter, resolved.usableHoles, true)) {
+    return false;
+  }
+  if (extraInset > 0) {
+    return minClearanceInPolygon(x, y, resolved.usableOuter, resolved.usableHoles) >= extraInset - 1e-4;
+  }
+  return true;
+}
+
+/**
  * Tests whether a rectangular zone lies completely within the usable hull interior.
+ * For arbitrary/concave polygons and holes, checks the full rectangle footprint (never 4-corner-only!).
  */
 export function isRectInsideHull(
   x: number,
@@ -151,82 +477,128 @@ export function isRectInsideHull(
   hull: HullGeometry
 ): boolean {
   if (!Number.isFinite(x) || !Number.isFinite(y) || w <= 0 || h <= 0) return false;
-  const eps = 0.02;
-  const corners: Array<[number, number]> = [
-    [x + eps, y + eps],
-    [x + w - eps, y + eps],
-    [x + eps, y + h - eps],
-    [x + w - eps, y + h - eps],
-    [x + w / 2, y + eps],
-    [x + w / 2, y + h - eps],
-    [x + eps, y + h / 2],
-    [x + w - eps, y + h / 2],
-  ];
-  return corners.every(([cx, cy]) => isPointInsideHull(cx, cy, hull));
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  const hasHoles = Boolean(hull.holes && hull.holes.length > 0);
+
+  if (preset === 'legacy_hull' && !hasHoles) {
+    const eps = 0.02;
+    const corners: Array<[number, number]> = [
+      [x + eps, y + eps],
+      [x + w - eps, y + eps],
+      [x + eps, y + h - eps],
+      [x + w - eps, y + h - eps],
+      [x + w / 2, y + eps],
+      [x + w / 2, y + h - eps],
+      [x + eps, y + h / 2],
+      [x + w - eps, y + h / 2],
+    ];
+    return corners.every(([cx, cy]) => isPointInsideLegacyHull(cx, cy, hull));
+  }
+
+  const resolved = getResolvedFootprint(hull);
+  if (!resolved.valid) return false;
+  return isRectInsidePolygonWithHoles(x, y, w, h, resolved.usableOuter, resolved.usableHoles);
+}
+
+function findNearestValidRectPosition(
+  targetX: number,
+  targetY: number,
+  w: number,
+  h: number,
+  hull: HullGeometry
+): { ok: boolean; x: number; y: number } {
+  if (isRectInsideHull(targetX, targetY, w, h, hull)) {
+    return { ok: true, x: targetX, y: targetY };
+  }
+  const { width, depth, wall } = getHullBounds(hull);
+  const startX = snapToGrid(clampFinite(targetX, 0, Math.max(0, width - w)));
+  const startY = snapToGrid(clampFinite(targetY, 0, Math.max(0, depth - h)));
+  if (isRectInsideHull(startX, startY, w, h, hull)) {
+    return { ok: true, x: startX, y: startY };
+  }
+
+  let best: { x: number; y: number; dist: number } | null = null;
+  for (let py = snapToGrid(wall); py <= depth - wall - h + 0.01; py += 0.25) {
+    for (let px = snapToGrid(wall); px <= width - wall - w + 0.01; px += 0.25) {
+      const sx = snapToGrid(px);
+      const sy = snapToGrid(py);
+      if (!isRectInsideHull(sx, sy, w, h, hull)) continue;
+      const dist = Math.hypot(sx - targetX, sy - targetY);
+      if (!best || dist < best.dist) {
+        best = { x: sx, y: sy, dist };
+      }
+    }
+  }
+  return best ? { ok: true, x: best.x, y: best.y } : { ok: false, x: targetX, y: targetY };
+}
+
+export interface ClampOptions {
+  allowShrink?: boolean;
+  respectLocked?: boolean;
 }
 
 /**
- * Strictly clamps a zone's dimensions, deck, and (x, y) coordinates inside the active hull geometry
- * (including rounded endcaps on Cylinders/Inflatables and circular perimeter on Surface Domes).
+ * Clamps a zone's coordinates into the usable hull interior.
+ * Pass `{ allowShrink: false, respectLocked: true }` for interactive editing & hull updates
+ * so rooms are never silently shrunk or moved when locked.
  */
-export function clampZoneToHull(zone: ZoneNode, hull: HullGeometry): ZoneNode {
+export function clampZoneToHull(
+  zone: ZoneNode,
+  hull: HullGeometry,
+  options?: ClampOptions
+): ZoneNode {
+  const allowShrink = options?.allowShrink ?? true;
+  const respectLocked = options?.respectLocked ?? false;
+  if (respectLocked && zone.locked) {
+    return zone;
+  }
+
   const { width, depth, wall } = getHullBounds(hull);
   const cat = ZONE_CATALOG[zone.type] ?? ZONE_CATALOG.stowage;
+  const preset = hull.footprintPreset ?? 'legacy_hull';
 
-  const maxSpan =
-    hull.type === 'surface_dome'
-      ? Math.max(
-          1.25,
-          snapToGrid(((width / 2 - wall) * Math.SQRT2) - 0.25)
-        )
-      : width - wall * 2;
+  let w = snapToGrid(zone.width);
+  let h = snapToGrid(zone.height);
+  if (allowShrink) {
+    const maxSpan =
+      preset === 'legacy_hull' && hull.type === 'surface_dome'
+        ? Math.max(1.25, snapToGrid((width / 2 - wall) * Math.SQRT2 - 0.25))
+        : width - wall * 2;
+    const maxW = Math.max(
+      1.0,
+      snapToGrid(Math.min(width - wall * 2, hull.type === 'surface_dome' && preset === 'legacy_hull' ? maxSpan : width - wall * 2))
+    );
+    const maxH = Math.max(
+      1.0,
+      snapToGrid(Math.min(depth - wall * 2, hull.type === 'surface_dome' && preset === 'legacy_hull' ? maxSpan : depth - wall * 2))
+    );
+    w = clampFinite(w, Math.min(cat.minWidth, maxW), maxW);
+    h = clampFinite(h, Math.min(cat.minHeight, maxH), maxH);
+  }
 
-  const maxW = Math.max(1.0, snapToGrid(Math.min(width - wall * 2, hull.type === 'surface_dome' ? maxSpan : width - wall * 2)));
-  const maxH = Math.max(1.0, snapToGrid(Math.min(depth - wall * 2, hull.type === 'surface_dome' ? maxSpan : depth - wall * 2)));
-
-  let w = clampFinite(snapToGrid(zone.width), Math.min(cat.minWidth, maxW), maxW);
-  let h = clampFinite(snapToGrid(zone.height), Math.min(cat.minHeight, maxH), maxH);
   const deck = Math.round(clampFinite(zone.deck, 0, Math.max(0, hull.decks - 1)));
-
   let x = clampFinite(snapToGrid(zone.x), snapToGrid(wall), Math.max(snapToGrid(wall), snapToGrid(width - wall - w)));
   let y = clampFinite(snapToGrid(zone.y), snapToGrid(wall), Math.max(snapToGrid(wall), snapToGrid(depth - wall - h)));
 
-  const pullTowardCenter = (cw: number, ch: number): { ok: boolean; nx: number; ny: number } => {
-    if (isRectInsideHull(x, y, cw, ch, hull)) return { ok: true, nx: x, ny: y };
-    const cx = width / 2;
-    const cy = depth / 2;
-    for (let t = 0.92; t >= 0; t -= 0.04) {
-      const mx = x + cw / 2;
-      const my = y + ch / 2;
-      const nx = snapToGrid(cx + (mx - cx) * t - cw / 2);
-      const ny = snapToGrid(cy + (my - cy) * t - ch / 2);
-      if (isRectInsideHull(nx, ny, cw, ch, hull)) {
-        return { ok: true, nx, ny };
-      }
+  let attempt = findNearestValidRectPosition(x, y, w, h, hull);
+  if (!attempt.ok && allowShrink) {
+    let guard = 0;
+    while (!attempt.ok && (w > 1.0 || h > 1.0) && guard < 48) {
+      guard++;
+      if (w >= h && w > 1.0) w = Math.max(1.0, snapToGrid(w - 0.25));
+      else if (h > 1.0) h = Math.max(1.0, snapToGrid(h - 0.25));
+      else if (w > 1.0) w = Math.max(1.0, snapToGrid(w - 0.25));
+      x = clampFinite(x, snapToGrid(wall), Math.max(snapToGrid(wall), snapToGrid(width - wall - w)));
+      y = clampFinite(y, snapToGrid(wall), Math.max(snapToGrid(wall), snapToGrid(depth - wall - h)));
+      attempt = findNearestValidRectPosition(x, y, w, h, hull);
     }
-    return { ok: false, nx: snapToGrid(cx - cw / 2), ny: snapToGrid(cy - ch / 2) };
-  };
-
-  let attempt = pullTowardCenter(w, h);
-  // If an oversized box still clips rounded hull endcaps/dome perimeter, step down dimensions cleanly
-  let guard = 0;
-  while (!attempt.ok && (w > 1.0 || h > 1.0) && guard < 48) {
-    guard++;
-    if (w >= h && w > 1.0) w = Math.max(1.0, snapToGrid(w - 0.25));
-    else if (h > 1.0) h = Math.max(1.0, snapToGrid(h - 0.25));
-    else if (w > 1.0) w = Math.max(1.0, snapToGrid(w - 0.25));
-    x = clampFinite(x, snapToGrid(wall), Math.max(snapToGrid(wall), snapToGrid(width - wall - w)));
-    y = clampFinite(y, snapToGrid(wall), Math.max(snapToGrid(wall), snapToGrid(depth - wall - h)));
-    attempt = pullTowardCenter(w, h);
   }
-  x = attempt.nx;
-  y = attempt.ny;
 
   return {
     ...zone,
     deck,
-    x,
-    y,
+    x: attempt.ok ? attempt.x : x,
+    y: attempt.ok ? attempt.y : y,
     width: w,
     height: h,
     zHeight: clampFinite(zone.zHeight || cat.defaultZHeight, 1.8, 3.0),
@@ -293,9 +665,9 @@ export function sanitizeZoneNode(
 }
 
 /**
- * Relocates colliding or out-of-hull modules onto the nearest open 0.25m slot
- * after hull shrinkage or deck-count reduction (e.g. 2D -> 1D), preserving
- * non-colliding modules at their original positions whenever possible.
+ * Relocates colliding or out-of-hull unlocked modules onto the nearest open 0.25m slot
+ * after hull shrinkage or deck-count reduction, preserving locked rooms and non-colliding
+ * rooms without ever shrinking or deleting any module.
  */
 export function resolveDeckAndHullCollisions(
   rawMission: MissionConfig,
@@ -306,34 +678,51 @@ export function resolveDeckAndHullCollisions(
   const { width, depth, wall } = getHullBounds(hull);
   const placed: ZoneNode[] = [];
 
-  for (const raw of zones) {
-    const z = clampZoneToHull(raw, hull);
+  // Lock-first pass: locked rooms keep their exact geometry and coordinates unless impossible
+  const ordered = [
+    ...zones.filter((z) => z.locked),
+    ...zones.filter((z) => !z.locked),
+  ];
+  const resolvedMap = new Map<string, ZoneNode>();
+
+  for (const raw of ordered) {
+    if (raw.locked) {
+      resolvedMap.set(raw.id, { ...raw });
+      placed.push(raw);
+      continue;
+    }
+
+    const z = clampZoneToHull(raw, hull, { allowShrink: false, respectLocked: true });
     const fitsCurrent =
+      z.deck >= 0 &&
+      z.deck < hull.decks &&
       isRectInsideHull(z.x, z.y, z.width, z.height, hull) &&
       placed.every((p) => getRectOverlapArea(z, p) <= 0.02);
 
     if (fitsCurrent) {
+      resolvedMap.set(z.id, z);
       placed.push(z);
       continue;
     }
 
-    const deckOrder = [z.deck];
+    const safeStartDeck = Math.max(0, Math.min(hull.decks - 1, z.deck));
+    const deckOrder = [safeStartDeck];
     for (let d = 0; d < hull.decks; d++) {
-      if (d !== z.deck) deckOrder.push(d);
+      if (d !== safeStartDeck) deckOrder.push(d);
     }
 
     let best: ZoneNode | null = null;
     let bestDist = Infinity;
 
     for (const d of deckOrder) {
-      for (let py = snapToGrid(wall + 0.25); py <= depth - wall - z.height + 1e-6; py += 0.25) {
-        for (let px = snapToGrid(wall + 0.25); px <= width - wall - z.width + 1e-6; px += 0.25) {
+      for (let py = snapToGrid(wall); py <= depth - wall - z.height + 0.01; py += 0.25) {
+        for (let px = snapToGrid(wall); px <= width - wall - z.width + 0.01; px += 0.25) {
           const sx = snapToGrid(px);
           const sy = snapToGrid(py);
           if (!isRectInsideHull(sx, sy, z.width, z.height, hull)) continue;
           const probe: ZoneNode = { ...z, deck: d, x: sx, y: sy };
           if (placed.some((p) => getRectOverlapArea(probe, p) > 0.02)) continue;
-          const dist = Math.hypot(sx - z.x, sy - z.y) + (d === z.deck ? 0 : 12);
+          const dist = Math.hypot(sx - raw.x, sy - raw.y) + (d === safeStartDeck ? 0 : 12);
           if (dist < bestDist) {
             bestDist = dist;
             best = probe;
@@ -343,10 +732,119 @@ export function resolveDeckAndHullCollisions(
       if (best) break;
     }
 
-    placed.push(best ?? z);
+    const finalZ = best ?? { ...raw, deck: safeStartDeck };
+    resolvedMap.set(raw.id, finalZ);
+    placed.push(finalZ);
   }
 
-  return placed;
+  return zones.map((z) => resolvedMap.get(z.id) ?? z);
+}
+
+/**
+ * Evaluates a proposed outer hull boundary change without modifying existing zones.
+ * Explicitly identifies invalid or removed-deck modules and checks whether unlocked rooms can relocate.
+ */
+export function previewHullChange(
+  mission: MissionConfig,
+  zones: ZoneNode[],
+  proposedRawHull: HullGeometry
+): HullChangePreview {
+  const check = validateHullEditInput(proposedRawHull);
+  const currentBounds = getHullBounds(mission.hull);
+  const currentResolved = getResolvedFootprint(mission.hull);
+  const beforeAreaM2 = Number(currentResolved.usableFootprintAreaM2.toFixed(2));
+  const beforeVolumeM3 = computeHullMetrics(mission, zones).grossVolumeM3;
+
+  if (!check.valid) {
+    return {
+      proposedHull: check.hull,
+      valid: false,
+      errors: check.errors,
+      invalidZoneIds: [],
+      lockedInvalidZoneIds: [],
+      removedDeckZoneIds: [],
+      relocatableZoneIds: [],
+      unrelocatableZoneIds: [],
+      beforeAreaM2,
+      afterAreaM2: Number(check.resolved.usableFootprintAreaM2.toFixed(2)),
+      beforeVolumeM3,
+      afterVolumeM3: 0,
+    };
+  }
+
+  const nextHull = check.hull;
+  const invalidZoneIds: string[] = [];
+  const lockedInvalidZoneIds: string[] = [];
+  const removedDeckZoneIds: string[] = [];
+
+  for (const z of zones) {
+    const badDeck = z.deck < 0 || z.deck >= nextHull.decks;
+    const outsideHull = !isRectInsideHull(z.x, z.y, z.width, z.height, nextHull);
+    if (badDeck) removedDeckZoneIds.push(z.id);
+    if (badDeck || outsideHull) {
+      invalidZoneIds.push(z.id);
+      if (z.locked) lockedInvalidZoneIds.push(z.id);
+    }
+  }
+
+  const nextMission: MissionConfig = { ...mission, hull: nextHull };
+  const testRelocated = resolveDeckAndHullCollisions(nextMission, zones);
+  const relocatableZoneIds: string[] = [];
+  const unrelocatableZoneIds: string[] = [];
+
+  for (const zid of invalidZoneIds) {
+    const moved = testRelocated.find((z) => z.id === zid);
+    const orig = zones.find((z) => z.id === zid);
+    if (!moved || !orig) continue;
+    if (orig.locked) {
+      unrelocatableZoneIds.push(zid);
+    } else if (
+      moved.deck >= 0 &&
+      moved.deck < nextHull.decks &&
+      isRectInsideHull(moved.x, moved.y, moved.width, moved.height, nextHull)
+    ) {
+      relocatableZoneIds.push(zid);
+    } else {
+      unrelocatableZoneIds.push(zid);
+    }
+  }
+
+  const afterMetrics = computeHullMetrics(nextMission, zones);
+  void currentBounds;
+
+  return {
+    proposedHull: nextHull,
+    valid: true,
+    errors: [],
+    invalidZoneIds,
+    lockedInvalidZoneIds,
+    removedDeckZoneIds,
+    relocatableZoneIds,
+    unrelocatableZoneIds,
+    beforeAreaM2,
+    afterAreaM2: Number(check.resolved.usableFootprintAreaM2.toFixed(2)),
+    beforeVolumeM3,
+    afterVolumeM3: afterMetrics.grossVolumeM3,
+  };
+}
+
+export function applyHullResolution(
+  mission: MissionConfig,
+  zones: ZoneNode[],
+  proposedHull: HullGeometry,
+  strategy: 'relocate_unlocked' | 'keep_flagged'
+): { mission: MissionConfig; zones: ZoneNode[] } {
+  const nextMission = sanitizeMissionConfig({ ...mission, hull: proposedHull });
+  if (strategy === 'keep_flagged') {
+    return {
+      mission: nextMission,
+      zones: structuredClone(zones),
+    };
+  }
+  return {
+    mission: nextMission,
+    zones: resolveDeckAndHullCollisions(nextMission, zones),
+  };
 }
 
 export function getRectOverlapArea(a: ZoneNode, b: ZoneNode): number {
@@ -384,37 +882,69 @@ export function getCenterDistance3D(a: ZoneNode, b: ZoneNode, deckHeight = 2.4):
 }
 
 /**
- * Computes Gross Pressurized Volume, Structural Wall Volume, Estimated Dry Mass, and Launch Cost.
+ * Computes Footprint Area, Gross Pressurized Volume, Structural Wall Volume,
+ * Estimated Dry + Consumables Mass (avoiding double-counting when resource accounting is active),
+ * and Launch Cost.
  */
 export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[]) {
   const mission = sanitizeMissionConfig(rawMission);
   const { hull } = mission;
-  const rOuter = hull.diameter / 2;
-  const rInner = Math.max(0.5, rOuter - hull.wallThickness);
+  const resolved = getResolvedFootprint(hull);
+  const bounds = getHullBounds(hull);
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  const hasExplicitDeckHeight = typeof hull.deckHeight === 'number' && Number.isFinite(hull.deckHeight);
 
   let grossVolumeM3 = 0;
   let innerVolumeM3 = 0;
+  let grossFootprintAreaM2 = resolved.grossFootprintAreaM2;
+  let usableFootprintAreaM2 = resolved.usableFootprintAreaM2;
+  let conceptualLayoutNotice: string | undefined;
 
-  if (hull.type === 'surface_dome') {
-    grossVolumeM3 = (2 / 3) * Math.PI * Math.pow(rOuter, 3) + Math.PI * rOuter * rOuter * 0.6;
-    innerVolumeM3 = (2 / 3) * Math.PI * Math.pow(rInner, 3) + Math.PI * rInner * rInner * 0.5;
+  if (preset === 'legacy_hull' && !hasExplicitDeckHeight && (!hull.holes || hull.holes.length === 0)) {
+    const rOuter = hull.diameter / 2;
+    const rInner = Math.max(0.5, rOuter - hull.wallThickness);
+
+    if (hull.type === 'surface_dome') {
+      grossFootprintAreaM2 = Number((Math.PI * rOuter * rOuter).toFixed(2));
+      usableFootprintAreaM2 = Number((Math.PI * rInner * rInner).toFixed(2));
+      grossVolumeM3 = (2 / 3) * Math.PI * Math.pow(rOuter, 3) + Math.PI * rOuter * rOuter * 0.6;
+      innerVolumeM3 = (2 / 3) * Math.PI * Math.pow(rInner, 3) + Math.PI * rInner * rInner * 0.5;
+    } else {
+      const cylLen = Math.max(1, hull.length - hull.diameter * 0.35);
+      grossVolumeM3 =
+        Math.PI * rOuter * rOuter * cylLen +
+        (4 / 3) * Math.PI * rOuter * rOuter * (hull.diameter * 0.175);
+      innerVolumeM3 =
+        Math.PI * rInner * rInner * Math.max(0.5, cylLen - hull.wallThickness) +
+        (4 / 3) *
+          Math.PI *
+          rInner *
+          rInner *
+          Math.max(0.2, hull.diameter * 0.175 - hull.wallThickness);
+    }
   } else {
-    const cylLen = Math.max(1, hull.length - hull.diameter * 0.35);
-    grossVolumeM3 =
-      Math.PI * rOuter * rOuter * cylLen + (4 / 3) * Math.PI * rOuter * rOuter * (hull.diameter * 0.175);
-    innerVolumeM3 =
-      Math.PI * rInner * rInner * Math.max(0.5, cylLen - hull.wallThickness) +
-      (4 / 3) * Math.PI * rInner * rInner * Math.max(0.2, hull.diameter * 0.175 - hull.wallThickness);
+    // Extruded planar footprint volume model using exact outer & wall-offset polygon areas
+    const totalH = bounds.deckHeight * hull.decks;
+    const slabThickness = hull.decks > 1 ? (hull.decks - 1) * 0.18 : 0;
+    const netClearHeight = Math.max(1.5, totalH - slabThickness);
+    grossVolumeM3 = grossFootprintAreaM2 * totalH;
+    innerVolumeM3 = usableFootprintAreaM2 * netClearHeight;
+    conceptualLayoutNotice =
+      'Conceptual extruded planar footprint — custom geometry and dimensions do not imply pressure-vessel or structural spaceflight certification.';
   }
 
   const deckSlabVolume =
-    hull.decks > 1
-      ? (hull.decks - 1) *
-        (hull.type === 'surface_dome'
-          ? Math.PI * rInner * rInner * 0.8
-          : hull.length * hull.diameter * 0.72) *
-        0.18
-      : 0;
+    preset === 'legacy_hull' && !hasExplicitDeckHeight
+      ? hull.decks > 1
+        ? (hull.decks - 1) *
+          (hull.type === 'surface_dome'
+            ? Math.PI * Math.pow(Math.max(0.5, hull.diameter / 2 - hull.wallThickness), 2) * 0.8
+            : hull.length * hull.diameter * 0.72) *
+          0.18
+        : 0
+      : hull.decks > 1
+        ? (hull.decks - 1) * usableFootprintAreaM2 * 0.18
+        : 0;
 
   const structureVolumeM3 = Math.max(0, grossVolumeM3 - innerVolumeM3 + deckSlabVolume);
 
@@ -431,16 +961,27 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
     outfittingMassKg += zVol * cat.massDensityKgPerM3 * 0.38;
   }
 
-  const consumablesMassKg = mission.crewSize * mission.durationDays * 4.2;
-  const estimatedMassKg = Math.round(structuralMassKg + outfittingMassKg + consumablesMassKg);
+  // Avoid double-counting consumables: replace lumped 4.2 kg/CM-d when explicit resources are active
+  const resourceSummary = evaluateMissionResources(mission, zones);
+  const consumablesMassKg =
+    resourceSummary.consumablesMassBasis === 'explicit_resource_model'
+      ? resourceSummary.carriedConsumablesMassKg
+      : mission.crewSize * mission.durationDays * 4.2;
 
+  const estimatedMassKg = Math.round(structuralMassKg + outfittingMassKg + consumablesMassKg);
   const costPerKgUsd = mission.gravity === '0g' ? 12500 : mission.gravity === '1/6g' ? 16000 : 21000;
   const estimatedLaunchCostM = Number(((estimatedMassKg * costPerKgUsd) / 1_000_000).toFixed(1));
 
   return {
+    grossFootprintAreaM2: Number(grossFootprintAreaM2.toFixed(2)),
+    usableFootprintAreaM2: Number(usableFootprintAreaM2.toFixed(2)),
+    totalFloorAreaM2: Number((usableFootprintAreaM2 * hull.decks).toFixed(2)),
     grossVolumeM3: Number(grossVolumeM3.toFixed(1)),
     structureVolumeM3: Number(structureVolumeM3.toFixed(1)),
     equipmentVolumeM3: Number(equipmentVolumeM3.toFixed(1)),
+    consumablesMassKg: Number(consumablesMassKg.toFixed(1)),
+    consumablesMassBasis: resourceSummary.consumablesMassBasis,
+    conceptualLayoutNotice,
     estimatedMassKg,
     estimatedLaunchCostM,
   };

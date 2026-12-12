@@ -46,3 +46,18 @@ Its parent is published sanitized Stage 3 `1baab88898347678f6a4c296a878e37d8c3b9
 Sanitization removes personal home paths, referral identifiers (including a CLI help message), unrelated account repository names and local credential-scope details. It retains a placeholder-only environment template, strengthens local-artifact exclusions, omits generated TypeScript cache, preserves portable screenshot output, and labels checkpoint-era documentation as historical. Application source/engine/backend code and all existing dataset bytes match the genuine Stage 4 checkpoint apart from the documented screenshot-path portability and CLI help-text changes. The four JSONL splits are project-generated deterministic synthetic trajectories, not a third-party downloaded dataset; original source references and non-certification disclaimers are retained. No model weights or adapted platform export is included.
 
 No dataset generation, training, conversion, paid inference or model benchmark is executed for publication. Later dataset corrections and completed training/evaluation are not incorporated into this historical snapshot. Later stages require separate GO commands. Repository visibility remains private; deployment and automatic merges are not authorized.
+
+## Complete Release (`main`) — Full Adaption AI Platform, Custom Shapes, Mission Resources & AI Reliability
+
+This `main` publication snapshot completes the sanitized release lineage on top of published Stage 4 (`4ca8a0821c9ca4feb52113adceec04e29cbfb508`), reproducing the verified application upgrades from genuine private source commits:
+
+- `cc898ccc94ec39d758f3df0a7917fc7c1df37e9e` (2026-12-11) — sequentially valid dataset actions (`1,612` rows, zero train/eval leakage) and account-check CLI.
+- `51e42efdafa70fd81b8e11c272f54c6871a81a70` (2026-12-12) — verified Adaption live inference and held-out baselines.
+- `649029b97254136794f24a4676ecdb7ba3dfc616` (2026-12-12) — hosted RAG Stack (`stack/space-habitat-engineer`), DeepSeek reasoning router, multi-model benchmarks, and UI polish.
+- `4c7e6935b7c55146dbd7390aecaf0ec465abf736` (2026-12-12) — AutoScientist `Qwen/Qwen3.5-4B` LoRA training launch (`7d4bc71b-ed5f-4750-a001-e1f20c6b591e`) and multi-model fallback.
+- `32b4a9ee421ad75112a4a6ef198288d2472b46b9` (2026-12-12) — checkpoint analysis, responsive verification, and documentation.
+- `1924398896e88bfc8b977f694e4c0fd516600873` (2026-12-12) — PEFT LoRA-to-GGUF v3 CUDA 13 local evaluation and A/B benchmarks (`evalModels.ts`).
+- `03a28df5a019da8e54d572c66c9b46598daa8911` (2026-12-12) — editable habitat measurements and custom planar footprints (`clipper2-ts`, concave outlines, exclusion holes, non-destructive previews, 3D extrusions), deterministic Mission Resources & Endurance (`NTRS 20160005782` Table 1 baseline, electrolysis stoichiometry, power/outage/resupply accounting), hard-constraint AI reliability gates, and NASA/ISRO traceability.
+
+Original development commits, model checkpoints, and recovery backups remain preserved privately offline; original private-history objects are not ancestors of this sanitized publication branch. Sanitization replaces personal home directories with portable paths, removes referral tokens and account user-ID fields, excludes `.env`, model weights, and build caches, and keeps repository visibility private.
+

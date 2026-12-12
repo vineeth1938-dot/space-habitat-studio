@@ -18,9 +18,15 @@ import {
   Video,
   XCircle,
 } from 'lucide-react';
-import { EvaluationReport, LightingMode, MissionConfig, ZoneNode } from '../types/habitat';
+import { EvaluationReport, LightingMode, MissionConfig, Point2D, ZoneNode } from '../types/habitat';
 import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
-import { clampFinite, getHullBounds, getVerticalTransferShaft } from '../engine/hullMath';
+import {
+  clampFinite,
+  getHullBounds,
+  getResolvedFootprint,
+  getVerticalTransferShaft,
+  isPointInsideHull,
+} from '../engine/hullMath';
 import { resolveActiveWalkRoute, useHabitatStore } from '../store/habitatStore';
 
 interface Viewport3DProps {
@@ -931,11 +937,40 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const { hull } = mission;
     const { width: hullW, depth: hullD, deckHeight } = getHullBounds(hull);
+    const resolvedFootprint = getResolvedFootprint(hull);
+    const isPlanarCustom =
+      (hull.footprintPreset !== undefined && hull.footprintPreset !== 'legacy_hull') ||
+      resolvedFootprint.holes.length > 0;
     const cx = hullW / 2;
     const cz = hullD / 2;
     const totalHeight = hull.decks * deckHeight;
     const isFP = cameraPreset === 'first_person';
     const isTop = cameraPreset === 'top';
+
+    const ringToShapeVec2 = (ring: Point2D[], wantCW: boolean): THREE.Vector2[] => {
+      const pts = ring.map((p) => new THREE.Vector2(p.x - cx, p.y - cz));
+      if (pts.length >= 3 && THREE.ShapeUtils.isClockWise(pts) !== wantCW) {
+        pts.reverse();
+      }
+      return pts;
+    };
+
+    const normalizeExtrudedXZUvs = (geo: THREE.BufferGeometry) => {
+      const uvAttr = geo.attributes.uv;
+      const posAttr = geo.attributes.position;
+      if (uvAttr && posAttr) {
+        for (let i = 0; i < uvAttr.count; i++) {
+          const wx = posAttr.getX(i);
+          const wz = posAttr.getZ(i);
+          uvAttr.setXY(
+            i,
+            (wx + cx) / Math.max(1, hullW),
+            (wz + cz) / Math.max(1, hullD)
+          );
+        }
+        uvAttr.needsUpdate = true;
+      }
+    };
 
     // Shared architectural materials (disposed per rebuild cleanly via traverse)
     const compositeWallMat = new THREE.MeshStandardMaterial({
@@ -966,8 +1001,87 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     });
     ledStripMaterialsRef.current.push(ledMat);
 
-    // 1. Curved Matte-White Composite Hull Shell, Structural Ribs & Airlock/Viewport Bulkheads
-    if (hull.type === 'surface_dome') {
+    // 1. Matte-White Composite Hull Shell, Custom Extruded Walls & Structural Framing
+    if (isPlanarCustom && resolvedFootprint.outer.length >= 3) {
+      const wallH = isFP
+        ? totalHeight
+        : isTop
+          ? 0.32
+          : cameraPreset === 'cutaway'
+            ? deckHeight * 0.45
+            : Math.min(totalHeight, Math.max(0.55, deckHeight * 0.65));
+
+      const wallMat = new THREE.MeshStandardMaterial({
+        color: 0xeef3f9,
+        map: sharedWallTexRef.current,
+        roughness: 0.48,
+        metalness: 0.08,
+        transparent: !isFP,
+        opacity: isFP ? 1.0 : cameraPreset === 'cutaway' ? 0.62 : 0.72,
+      });
+
+      const outerPts = ringToShapeVec2(resolvedFootprint.outer, false);
+      const wallShape = new THREE.Shape(outerPts);
+      if (resolvedFootprint.usableOuter.length >= 3) {
+        const innerPts = ringToShapeVec2(resolvedFootprint.usableOuter, true);
+        const holePath = new THREE.Path();
+        holePath.setFromPoints(innerPts);
+        wallShape.holes.push(holePath);
+      }
+
+      const outerWallGeo = new THREE.ExtrudeGeometry(wallShape, {
+        depth: wallH,
+        bevelEnabled: false,
+        curveSegments: 24,
+      });
+      outerWallGeo.rotateX(Math.PI / 2);
+      const outerWallMesh = new THREE.Mesh(outerWallGeo, wallMat);
+      outerWallMesh.position.set(0, wallH, 0);
+      group.add(outerWallMesh);
+
+      // Extrude walls framing any internal exclusion holes / courtyards
+      resolvedFootprint.holes.forEach((rawHole, hIdx) => {
+        const usableHole = resolvedFootprint.usableHoles[hIdx];
+        if (rawHole.length >= 3 && usableHole && usableHole.length >= 3) {
+          const uPts = ringToShapeVec2(usableHole, false);
+          const hPts = ringToShapeVec2(rawHole, true);
+          const holeWallShape = new THREE.Shape(uPts);
+          const cutout = new THREE.Path();
+          cutout.setFromPoints(hPts);
+          holeWallShape.holes.push(cutout);
+
+          const hWallGeo = new THREE.ExtrudeGeometry(holeWallShape, {
+            depth: wallH,
+            bevelEnabled: false,
+            curveSegments: 24,
+          });
+          hWallGeo.rotateX(Math.PI / 2);
+          const hWallMesh = new THREE.Mesh(hWallGeo, wallMat);
+          hWallMesh.position.set(0, wallH, 0);
+          group.add(hWallMesh);
+        }
+      });
+
+      // Roof / overhead bulkhead closure in First-Person walkthrough mode (with courtyard cutouts preserved)
+      if (isFP) {
+        const roofShape = new THREE.Shape(ringToShapeVec2(resolvedFootprint.outer, false));
+        resolvedFootprint.holes.forEach((rawHole) => {
+          if (rawHole.length >= 3) {
+            const hPath = new THREE.Path();
+            hPath.setFromPoints(ringToShapeVec2(rawHole, true));
+            roofShape.holes.push(hPath);
+          }
+        });
+        const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+          depth: 0.08,
+          bevelEnabled: false,
+        });
+        roofGeo.rotateX(Math.PI / 2);
+        const roofMesh = new THREE.Mesh(roofGeo, compositeWallMat);
+        roofMesh.position.set(0, totalHeight + 0.08, 0);
+        group.add(roofMesh);
+      }
+    } else if (hull.type === 'surface_dome') {
       const domeRadius = hull.diameter / 2;
       const domeGeo = new THREE.SphereGeometry(
         domeRadius,
@@ -1229,16 +1343,41 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const isCurrentDeck = d === curActiveDeck;
       const hasHatchOpening = hull.decks > 1 && d > 0;
 
-      const floorGeo: THREE.BufferGeometry = hasHatchOpening
-        ? createUpperDeckSlabWithHatch(floorSpanX, floorSpanZ, shaftX, shaftZ, hatchRadius)
-        : hull.type === 'surface_dome'
-          ? new THREE.CylinderGeometry(
-              hull.diameter / 2 - hull.wallThickness,
-              hull.diameter / 2 - hull.wallThickness,
-              0.08,
-              44
-            )
-          : new THREE.BoxGeometry(floorSpanX, 0.08, floorSpanZ);
+      const isExtrudedFloor = (isPlanarCustom && resolvedFootprint.usableOuter.length >= 3) || hasHatchOpening;
+      let floorGeo: THREE.BufferGeometry;
+      if (isPlanarCustom && resolvedFootprint.usableOuter.length >= 3) {
+        const floorShape = new THREE.Shape(ringToShapeVec2(resolvedFootprint.usableOuter, false));
+        resolvedFootprint.usableHoles.forEach((usableHole) => {
+          if (usableHole.length >= 3) {
+            const holePath = new THREE.Path();
+            holePath.setFromPoints(ringToShapeVec2(usableHole, true));
+            floorShape.holes.push(holePath);
+          }
+        });
+        if (hasHatchOpening && transferShaft) {
+          const hatchHole = new THREE.Path();
+          hatchHole.absarc(shaftX, shaftZ, hatchRadius, 0, Math.PI * 2, true);
+          floorShape.holes.push(hatchHole);
+        }
+        floorGeo = new THREE.ExtrudeGeometry(floorShape, {
+          depth: 0.08,
+          bevelEnabled: false,
+          curveSegments: 24,
+        });
+        floorGeo.rotateX(Math.PI / 2);
+        normalizeExtrudedXZUvs(floorGeo);
+      } else {
+        floorGeo = hasHatchOpening
+          ? createUpperDeckSlabWithHatch(floorSpanX, floorSpanZ, shaftX, shaftZ, hatchRadius)
+          : hull.type === 'surface_dome'
+            ? new THREE.CylinderGeometry(
+                hull.diameter / 2 - hull.wallThickness,
+                hull.diameter / 2 - hull.wallThickness,
+                0.08,
+                44
+              )
+            : new THREE.BoxGeometry(floorSpanX, 0.08, floorSpanZ);
+      }
 
       const makeSemiTranslucent = !isFP && hull.decks > 1 && !isCurrentDeck;
       const floorMat = new THREE.MeshStandardMaterial({
@@ -1251,7 +1390,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       });
       const floor = new THREE.Mesh(floorGeo, floorMat);
       // ExtrudeGeometry spans y in [-0.08..0] from yDeck; Box/Cylinder spans [-0.04..+0.04] around yDeck - 0.04
-      floor.position.set(0, hasHatchOpening ? yDeck : yDeck - 0.04, 0);
+      floor.position.set(0, isExtrudedFloor ? yDeck : yDeck - 0.04, 0);
       group.add(floor);
       if (isCurrentDeck) {
         floorMeshesRef.current.push(floor);
@@ -1316,7 +1455,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           emissiveIntensity: 0.85,
           roughness: 0.3,
         });
-        if (hull.type === 'surface_dome') {
+        if (isPlanarCustom && resolvedFootprint.usableOuter.length >= 3) {
+          const uRing = resolvedFootprint.usableOuter;
+          for (let i = 0; i < uRing.length; i++) {
+            const a = uRing[i];
+            const b = uRing[(i + 1) % uRing.length];
+            const len = Math.hypot(b.x - a.x, b.y - a.y);
+            if (len < 0.2) continue;
+            const segGeo = new THREE.BoxGeometry(len, 0.025, 0.045);
+            const seg = new THREE.Mesh(segGeo, activeRimMat);
+            seg.position.set((a.x + b.x) / 2 - cx, yDeck + 0.015, (a.y + b.y) / 2 - cz);
+            seg.rotation.y = -Math.atan2(b.y - a.y, b.x - a.x);
+            group.add(seg);
+          }
+        } else if (hull.type === 'surface_dome') {
           const rimGeo = new THREE.TorusGeometry(
             hull.diameter / 2 - hull.wallThickness - 0.04,
             0.032,
@@ -1338,7 +1490,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
 
       // Subtle ISS/Skylab 0g Nadir Reference Guide along central corridor (trimmed clear of hatch opening)
-      if (showOrientation) {
+      if (showOrientation && !isPlanarCustom) {
         const nadirMat = new THREE.MeshStandardMaterial({
           color: 0x0284c7,
           roughness: 0.4,
@@ -1363,42 +1515,70 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
       // Recessed Warm-White Indirect LED Ceiling Cove Strips + Overhead Handrail (trimmed clear of hatch)
       if (!isTop) {
-        for (const sideZ of [-0.66, 0.66]) {
-          const stripGeo = new THREE.BoxGeometry(floorSpanX * 0.88, 0.032, 0.075);
-          const strip = new THREE.Mesh(stripGeo, ledMat);
-          strip.position.set(0, yDeck + deckHeight - 0.07, sideZ);
-          group.add(strip);
-
-          // Brushed-aluminum diffuser bezel beside each LED strip
-          const bezelGeo = new THREE.BoxGeometry(floorSpanX * 0.89, 0.042, 0.11);
-          const bezel = new THREE.Mesh(bezelGeo, brushedMetalMat);
-          bezel.position.set(0, yDeck + deckHeight - 0.048, sideZ);
-          group.add(bezel);
-        }
-
-        // Overhead longitudinal crew translation handrail — stop short of upper hatch opening
-        const hasCeilingHatchAbove = hull.decks > 1 && d < hull.decks - 1 && Math.abs(shaftZ) < 0.5;
-        if (hasCeilingHatchAbove) {
-          const railStart = Math.min(floorSpanX * 0.42, shaftX + hatchRadius + 0.22);
-          const railEnd = floorSpanX * 0.42;
-          if (railEnd - railStart > 0.4) {
-            const ceilingRailGeo = new THREE.CylinderGeometry(
-              0.016,
-              0.016,
-              railEnd - railStart,
-              12
-            );
-            ceilingRailGeo.rotateZ(Math.PI / 2);
-            const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
-            ceilingRail.position.set((railStart + railEnd) / 2, yDeck + deckHeight - 0.14, 0);
-            group.add(ceilingRail);
+        if (isPlanarCustom && resolvedFootprint.usableOuter.length >= 3) {
+          const uRing = resolvedFootprint.usableOuter;
+          for (let i = 0; i < uRing.length; i++) {
+            const a = uRing[i];
+            const b = uRing[(i + 1) % uRing.length];
+            const len = Math.hypot(b.x - a.x, b.y - a.y);
+            if (len < 1.2) continue;
+            const mx = (a.x + b.x) / 2;
+            const my = (a.y + b.y) / 2;
+            const nx = -(b.y - a.y) / len;
+            const ny = (b.x - a.x) / len;
+            const candPlus = { x: mx + nx * 0.14, y: my + ny * 0.14 };
+            const candMinus = { x: mx - nx * 0.14, y: my - ny * 0.14 };
+            const innerPt = isPointInsideHull(candPlus.x, candPlus.y, hull)
+              ? candPlus
+              : isPointInsideHull(candMinus.x, candMinus.y, hull)
+                ? candMinus
+                : null;
+            if (!innerPt) continue;
+            const ledLen = Math.max(0.5, len - 0.55);
+            const ledBarGeo = new THREE.BoxGeometry(ledLen, 0.028, 0.055);
+            const ledBar = new THREE.Mesh(ledBarGeo, ledMat);
+            ledBar.position.set(innerPt.x - cx, yDeck + deckHeight - 0.07, innerPt.y - cz);
+            ledBar.rotation.y = -Math.atan2(b.y - a.y, b.x - a.x);
+            group.add(ledBar);
           }
         } else {
-          const ceilingRailGeo = new THREE.CylinderGeometry(0.016, 0.016, floorSpanX * 0.84, 12);
-          ceilingRailGeo.rotateZ(Math.PI / 2);
-          const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
-          ceilingRail.position.set(0, yDeck + deckHeight - 0.14, 0);
-          group.add(ceilingRail);
+          for (const sideZ of [-0.66, 0.66]) {
+            const stripGeo = new THREE.BoxGeometry(floorSpanX * 0.88, 0.032, 0.075);
+            const strip = new THREE.Mesh(stripGeo, ledMat);
+            strip.position.set(0, yDeck + deckHeight - 0.07, sideZ);
+            group.add(strip);
+
+            // Brushed-aluminum diffuser bezel beside each LED strip
+            const bezelGeo = new THREE.BoxGeometry(floorSpanX * 0.89, 0.042, 0.11);
+            const bezel = new THREE.Mesh(bezelGeo, brushedMetalMat);
+            bezel.position.set(0, yDeck + deckHeight - 0.048, sideZ);
+            group.add(bezel);
+          }
+
+          // Overhead longitudinal crew translation handrail — stop short of upper hatch opening
+          const hasCeilingHatchAbove = hull.decks > 1 && d < hull.decks - 1 && Math.abs(shaftZ) < 0.5;
+          if (hasCeilingHatchAbove) {
+            const railStart = Math.min(floorSpanX * 0.42, shaftX + hatchRadius + 0.22);
+            const railEnd = floorSpanX * 0.42;
+            if (railEnd - railStart > 0.4) {
+              const ceilingRailGeo = new THREE.CylinderGeometry(
+                0.016,
+                0.016,
+                railEnd - railStart,
+                12
+              );
+              ceilingRailGeo.rotateZ(Math.PI / 2);
+              const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
+              ceilingRail.position.set((railStart + railEnd) / 2, yDeck + deckHeight - 0.14, 0);
+              group.add(ceilingRail);
+            }
+          } else {
+            const ceilingRailGeo = new THREE.CylinderGeometry(0.016, 0.016, floorSpanX * 0.84, 12);
+            ceilingRailGeo.rotateZ(Math.PI / 2);
+            const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
+            ceilingRail.position.set(0, yDeck + deckHeight - 0.14, 0);
+            group.add(ceilingRail);
+          }
         }
       }
     }
@@ -1930,7 +2110,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const score = report.score;
   const readinessBadge =
     score >= 85
-      ? { text: `${score}/100 Flight Ready`, cls: 'bg-emerald-500/15 text-emerald-900 border-emerald-500/30' }
+      ? { text: `${score}/100 Modeled Score`, cls: 'bg-emerald-500/15 text-emerald-900 border-emerald-500/30' }
       : score >= 60
         ? { text: `${score}/100 Marginal`, cls: 'bg-amber-500/15 text-amber-900 border-amber-500/30' }
         : { text: `${score}/100 Hazardous`, cls: 'bg-rose-500/15 text-rose-900 border-rose-500/30' };
@@ -2136,48 +2316,62 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         </div>
       )}
 
-      {/* 3. Bottom-Left Pill: "Day / Sleep / Alert" + "0G Ref" */}
+      {/* Bottom HUD: Fullscreen uses left + centered pills; Split stacks cleanly so lighting & walk never collide */}
       {!pipMode && !readonly && (
-        <div className="absolute bottom-3.5 left-3.5 z-20 frosted-pill rounded-full px-1.5 py-1 flex items-center gap-1 text-xs">
-          <div role="group" aria-label="Cabin Lighting" className="flex items-center gap-0.5">
-            {(
-              [
-                { id: 'day', label: 'Day', icon: <Sun className="w-3 h-3" /> },
-                { id: 'sleep', label: 'Sleep', icon: <Moon className="w-3 h-3" /> },
-                { id: 'emergency', label: 'Alert', icon: <Siren className="w-3 h-3" /> },
-              ] as const
-            ).map((lm) => {
-              const active = lightingMode === lm.id;
-              return (
-                <button
-                  key={lm.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => store.setLightingMode(lm.id)}
-                  className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? lm.id === 'emergency'
-                        ? 'bg-rose-600 text-white'
-                        : lm.id === 'sleep'
-                          ? 'bg-amber-500 text-slate-950 font-semibold'
-                          : 'bg-slate-900 text-white'
-                      : 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/6'
-                  }`}
-                >
-                  {lm.icon}
-                  <span>{lm.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div
+          className={
+            fullScreenWalk
+              ? ''
+              : 'absolute bottom-2.5 left-2.5 right-2.5 z-20 flex flex-col items-start gap-1.5 pointer-events-none'
+          }
+        >
+          {/* 3. Lighting & 0G Ref Pill */}
+          <div
+            className={`${
+              fullScreenWalk
+                ? 'absolute bottom-3.5 left-3.5 z-20'
+                : 'pointer-events-auto max-w-full overflow-x-auto'
+            } frosted-pill rounded-full px-1.5 py-1 flex items-center gap-1 text-xs`}
+          >
+            <div role="group" aria-label="Cabin Lighting" className="flex items-center gap-0.5 shrink-0">
+              {(
+                [
+                  { id: 'day', label: 'Day', icon: <Sun className="w-3 h-3" /> },
+                  { id: 'sleep', label: 'Sleep', icon: <Moon className="w-3 h-3" /> },
+                  { id: 'emergency', label: 'Alert', icon: <Siren className="w-3 h-3" /> },
+                ] as const
+              ).map((lm) => {
+                const active = lightingMode === lm.id;
+                return (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => store.setLightingMode(lm.id)}
+                    className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? lm.id === 'emergency'
+                          ? 'bg-rose-600 text-white'
+                          : lm.id === 'sleep'
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-slate-900 text-white'
+                        : 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/6'
+                    }`}
+                  >
+                    {lm.icon}
+                    <span>{lm.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="h-3.5 w-px bg-slate-300/80 mx-0.5" />
+            <div className="h-3.5 w-px bg-slate-300/80 mx-0.5 shrink-0" />
 
             <button
               type="button"
               aria-pressed={store.showOrientationCues}
               onClick={store.toggleOrientationCues}
-              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
                 store.showOrientationCues
                   ? 'bg-sky-600/15 text-sky-900 font-semibold'
                   : 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/6'
@@ -2190,8 +2384,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
             {mission.hull.decks > 1 && (
               <>
-                <div className="h-3.5 w-px bg-slate-300/80 mx-0.5" />
-                <div role="group" aria-label="3D Deck Switcher" className="flex items-center gap-0.5">
+                <div className="h-3.5 w-px bg-slate-300/80 mx-0.5 shrink-0" />
+                <div role="group" aria-label="3D Deck Switcher" className="flex items-center gap-0.5 shrink-0">
                   {Array.from({ length: mission.hull.decks }).map((_, d) => (
                     <button
                       key={d}
@@ -2210,46 +2404,51 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               </>
             )}
           </div>
-        )}
 
-      {/* 4. Bottom-Center Pill: "WASD to Float • Walk A→B Path • Turn 180°" */}
-      {!pipMode && !readonly && (
-        <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 frosted-pill rounded-full px-3 py-1 flex items-center gap-2 text-[11px] whitespace-nowrap">
-          <button
-            type="button"
-            onClick={() => setCameraPreset('first_person')}
-            className={`font-medium transition-colors cursor-pointer ${
-              cameraPreset === 'first_person'
-                ? 'text-slate-800'
-                : 'text-sky-700 hover:text-sky-900 font-semibold'
-            }`}
-            title="Enter First-Person Cabin Walk"
+          {/* 4. Walk Controls Pill: "WASD to Float • Walk A→B Path • Turn 180°" */}
+          <div
+            className={`${
+              fullScreenWalk
+                ? 'absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20'
+                : 'pointer-events-auto'
+            } frosted-pill rounded-full px-3 py-1 flex items-center gap-2 text-[11px] whitespace-nowrap max-w-full overflow-x-auto`}
           >
-            WASD to Float
-          </button>
+            <button
+              type="button"
+              onClick={() => setCameraPreset('first_person')}
+              className={`font-medium transition-colors cursor-pointer ${
+                cameraPreset === 'first_person'
+                  ? 'text-slate-800'
+                  : 'text-sky-700 hover:text-sky-900 font-semibold'
+              }`}
+              title="Enter First-Person Cabin Walk"
+            >
+              WASD to Float
+            </button>
 
-          <span className="text-slate-300">•</span>
+            <span className="text-slate-300">•</span>
 
-          <button
-            type="button"
-            onClick={startEgressWalkthrough}
-            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors cursor-pointer"
-          >
-            <Play className="w-2.5 h-2.5 fill-current" />
-            <span>{walkingEgress ? 'Walking A→B…' : 'Walk A→B Path'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={startEgressWalkthrough}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors cursor-pointer"
+            >
+              <Play className="w-2.5 h-2.5 fill-current" />
+              <span>{walkingEgress ? 'Walking A→B…' : 'Walk A→B Path'}</span>
+            </button>
 
-          <span className="text-slate-300">•</span>
+            <span className="text-slate-300">•</span>
 
-          <button
-            type="button"
-            onClick={turnCrewEye180}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-slate-700 hover:text-slate-950 hover:bg-slate-900/6 font-medium transition-colors cursor-pointer"
-            title="Turn Astronaut View 180°"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Turn 180°</span>
-          </button>
+            <button
+              type="button"
+              onClick={turnCrewEye180}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-slate-700 hover:text-slate-950 hover:bg-slate-900/6 font-medium transition-colors cursor-pointer"
+              title="Turn Astronaut View 180°"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Turn 180°</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

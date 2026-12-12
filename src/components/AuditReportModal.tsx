@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Download, FileCode2, FileText, Printer, ShieldCheck, X } from 'lucide-react';
+import { NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
 import { useHabitatStore } from '../store/habitatStore';
 import {
   buildAuditJsonPayload,
@@ -73,10 +74,21 @@ export const AuditReportModal: React.FC = () => {
 
         {/* Scrollable Verification Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+          {/* Non-Certification Disclaimer + Resource Adequacy Separation Banner */}
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="text-[var(--text-secondary)]">{NON_CERTIFICATION_NOTICE}</span>
+            <span className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-white font-mono-telemetry text-[10.5px] font-semibold text-slate-800">
+              Resource Adequacy:{' '}
+              {report.resources.status === 'not_assessed'
+                ? 'Not Assessed'
+                : `${report.resources.modeledSupportedDays}/${report.resources.missionDays}d (${report.resources.status.replace('_', ' ')})`}
+            </span>
+          </div>
+
           {/* Executive Hairline Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 border border-[var(--border-subtle)] rounded-xl bg-[var(--surface-elevated)]/45 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-subtle)]">
             <div className="p-3">
-              <div className="text-[10px] uppercase text-[var(--text-muted)]">Readiness Score</div>
+              <div className="text-[10px] uppercase text-[var(--text-muted)]">Modeled Design Score</div>
               <div className="text-lg font-bold font-mono-telemetry text-sky-800 mt-0.5">
                 {report.score} / 100
               </div>

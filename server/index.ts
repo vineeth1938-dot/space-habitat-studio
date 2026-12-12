@@ -62,7 +62,9 @@ if (isEntrypoint) {
       config.finetunedBaseUrl && config.finetunedModel
         ? `finetuned (${config.finetunedModel})`
         : config.adaptionApiKey && !config.adaptionApiKey.includes('replace_with')
-          ? `adaption (${config.adaptionModel})`
+          ? config.adaptionStackSlug
+            ? `stack (stack/${config.adaptionStackSlug})`
+            : `adaption (${config.adaptionModel})`
           : 'unconfigured (awaiting ADAPTION_API_KEY in .env)';
     console.log(
       `[API] Space Habitat AI proxy listening on http://${config.host}:${config.port} — mode=${modeLabel}`

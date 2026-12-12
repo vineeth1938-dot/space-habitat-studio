@@ -24,6 +24,7 @@ import {
   SafetyAnalysisResponse,
   ValidatedAiAction,
 } from '../types/ai';
+import { RECORDED_SYNTHETIC_BENCHMARK } from '../data/engineeringReferences';
 import {
   generateDeterministicSafetyFindings,
   NON_CERTIFICATION_DISCLAIMER,
@@ -219,9 +220,13 @@ export const AiCopilotPanel: React.FC = () => {
         mission,
         zones,
         activeDeck,
-        history: nextHistory
+        history: messages
+          .filter((m) => !m.error && m.content.trim().length > 0)
           .slice(-8)
-          .map((m) => ({ role: m.role, content: m.content })),
+          .map((m) => ({
+            role: m.role,
+            content: m.content.trim().slice(0, 1500),
+          })),
       });
       const assistantMsg: CopilotMessage = {
         id: `a-${Date.now().toString(36)}`,
@@ -769,6 +774,93 @@ export const AiCopilotPanel: React.FC = () => {
                   </div>
                 </div>
 
+                {/* AI-Seeded vs Deterministic Math Comparison */}
+                {aiProposal.deterministicBaseline && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/60 p-2 text-[10px] space-y-1">
+                    <div className="flex items-center justify-between font-semibold text-slate-900">
+                      <span>AI-Seeded vs Math-Only Search</span>
+                      <span className="font-mono-telemetry text-sky-800">
+                        Winner: {aiProposal.optimizationWinner?.replace('_', ' ') ?? 'tied'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 font-mono-telemetry text-[9.5px]">
+                      <div>
+                        Proposed: {aiProposal.afterReport.score}/100 ({aiProposal.afterReport.criticalCount} Crit)
+                      </div>
+                      <div>
+                        Math Baseline: {aiProposal.deterministicBaseline.score}/100 ({aiProposal.deterministicBaseline.criticalCount} Crit)
+                      </div>
+                    </div>
+                    {aiProposal.resourceImpactSummary && (
+                      <div className="text-[var(--text-secondary)]">
+                        {aiProposal.resourceImpactSummary}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Hard-Constraint Verification Gate */}
+                {aiProposal.hardConstraintChecks && aiProposal.hardConstraintChecks.length > 0 && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-slate-50/80 p-2 space-y-1 text-[10px]">
+                    <div className="font-semibold text-slate-900">
+                      Deterministic Hard-Constraint Checks
+                    </div>
+                    {aiProposal.hardConstraintChecks.map((hc, idx) => (
+                      <div key={idx} className="flex items-start gap-1.5">
+                        <span
+                          className={`font-mono-telemetry font-bold shrink-0 ${
+                            hc.passed ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {hc.passed ? 'PASS' : 'FAIL'}
+                        </span>
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-900">{hc.name}: </span>
+                          <span className="text-[var(--text-secondary)]">{hc.detail}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Accepted vs Rejected Actions Transparency */}
+                {((aiProposal.acceptedActions?.length ?? 0) > 0 ||
+                  (aiProposal.rejectedActions?.length ?? 0) > 0) && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-white p-2 space-y-1 text-[10px] max-h-32 overflow-y-auto">
+                    <div className="font-semibold text-slate-900">
+                      Action Validation ({aiProposal.aiGuidedActionsApplied} accepted •{' '}
+                      {aiProposal.aiGuidedActionsRejected} rejected)
+                    </div>
+                    {aiProposal.acceptedActions?.map((a, idx) => (
+                      <div key={`acc-${idx}`} className="text-emerald-800">
+                        ✓ {a.actionSummary} — {a.reason}
+                      </div>
+                    ))}
+                    {aiProposal.rejectedActions?.map((r, idx) => (
+                      <div key={`rej-${idx}`} className="text-rose-800">
+                        ✕ {r.actionSummary} — Rejected: {r.rejectionReason ?? r.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Source-Backed Facts vs AI Guidance */}
+                {((aiProposal.sourceBackedNotes?.length ?? 0) > 0 ||
+                  (aiProposal.aiAdviceNotes?.length ?? 0) > 0) && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/40 p-2 space-y-1 text-[9.5px] text-[var(--text-secondary)]">
+                    {aiProposal.sourceBackedNotes?.map((note, idx) => (
+                      <div key={`sb-${idx}`}>
+                        <strong className="text-sky-900">[Verified Model]</strong> {note}
+                      </div>
+                    ))}
+                    {aiProposal.aiAdviceNotes?.map((note, idx) => (
+                      <div key={`ai-${idx}`}>
+                        <strong className="text-slate-800">[AI Advice]</strong> {note}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {aiProposal.changes.length > 0 && (
                   <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
                     <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
@@ -858,6 +950,23 @@ export const AiCopilotPanel: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {/* Historical Recorded Synthetic Benchmark Disclosure (57/92 Actions) */}
+            <details className="rounded-xl bg-[var(--surface-elevated)]/60 border border-[var(--border-subtle)] p-2.5 text-[10px] text-[var(--text-secondary)]">
+              <summary className="cursor-pointer font-semibold text-slate-900 select-none">
+                Recorded Synthetic Benchmark: {RECORDED_SYNTHETIC_BENCHMARK.validActions}/
+                {RECORDED_SYNTHETIC_BENCHMARK.totalActions} actions passed validator (
+                {RECORDED_SYNTHETIC_BENCHMARK.validPct.toFixed(0)}%)
+              </summary>
+              <div className="mt-1.5 space-y-1 leading-snug">
+                <div className="font-mono-telemetry text-[9.5px] text-slate-700">
+                  Model: {RECORDED_SYNTHETIC_BENCHMARK.model} • Eval:{' '}
+                  {RECORDED_SYNTHETIC_BENCHMARK.evalFile} ({RECORDED_SYNTHETIC_BENCHMARK.rowsEvaluated}{' '}
+                  synthetic rows) • {RECORDED_SYNTHETIC_BENCHMARK.evaluatedAtUtc}
+                </div>
+                <p>{RECORDED_SYNTHETIC_BENCHMARK.caveat}</p>
+              </div>
+            </details>
           </div>
         )}
 

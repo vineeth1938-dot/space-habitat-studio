@@ -13,16 +13,62 @@ import { LayoutSnapshot, MissionConfig, ZoneNode } from '../../src/types/habitat
 import {
   buildHabitatEngineeringContext,
   buildHabitatFromNaturalSpec,
+  buildHybridOptimizationProposal,
   computeZoneChangesDiff,
-  diffViolations,
   generateDeterministicSafetyFindings,
   NON_CERTIFICATION_DISCLAIMER,
   validateActionBatch,
 } from '../../src/engine/aiActionValidator';
-import { autoOptimizeLayout } from '../../src/engine/autoOptimize';
-import { sanitizeMissionConfig, sanitizeZoneNode } from '../../src/engine/hullMath';
+import { GEOMETRY_LIMITS } from '../../src/engine/polygonGeometry';
+import { sanitizeMissionConfig, sanitizeZoneNode, validateHullEditInput } from '../../src/engine/hullMath';
 import { evaluateHabitat } from '../../src/engine/ruleEngine';
 import { AdaptionApiError, AdaptionClient } from '../adaptionClient';
+
+const Point2DSchema = z.object({
+  x: z.number().finite().min(-100).max(100),
+  y: z.number().finite().min(-100).max(100),
+});
+
+const MissionResourcesInputSchema = z
+  .object({
+    configured: z.boolean(),
+    o2KgPerCmDay: z.number().finite().min(0).max(20),
+    dryFoodKgPerCmDay: z.number().finite().min(0).max(20),
+    drinkingFoodWaterKgPerCmDay: z.number().finite().min(0).max(50),
+    hygieneFlushWaterKgPerCmDay: z.number().finite().min(0).max(100),
+    co2KgPerCmDay: z.number().finite().min(0).max(20),
+    storedOxygenKg: z.number().finite().min(0).max(200000),
+    storedPotableWaterKg: z.number().finite().min(0).max(500000),
+    storedDryFoodKg: z.number().finite().min(0).max(200000),
+    o2GenerationCapacityKgPerDay: z.number().finite().min(0).max(500),
+    o2GenerationAvailability: z.number().finite().min(0).max(1),
+    o2GenerationPowerKwPerKgDay: z.number().finite().min(0).max(50),
+    co2RemovalCapacityKgPerDay: z.number().finite().min(0).max(500),
+    co2RemovalAvailability: z.number().finite().min(0).max(1),
+    co2RemovalPowerKw: z.number().finite().min(0).max(100),
+    wastewaterCollectionFraction: z.number().finite().min(0).max(1),
+    waterRecoveryEfficiency: z.number().finite().min(0).max(0.98),
+    waterProcessingCapacityKgPerDay: z.number().finite().min(0).max(2000),
+    waterProcessingAvailability: z.number().finite().min(0).max(1),
+    waterProcessingPowerKw: z.number().finite().min(0).max(100),
+    availableEclssPowerKw: z.number().finite().min(0).max(500),
+    emergencyReserveDays: z.number().finite().min(0).max(365),
+    plannedOutageDays: z.number().finite().min(0).max(1500),
+    resupplyEvents: z
+      .array(
+        z.object({
+          id: z.string().max(64),
+          day: z.number().finite().min(1).max(1500),
+          label: z.string().max(80),
+          oxygenKg: z.number().finite().min(0).max(100000),
+          potableWaterKg: z.number().finite().min(0).max(200000),
+          dryFoodKg: z.number().finite().min(0).max(100000),
+        })
+      )
+      .max(32)
+      .default([]),
+  })
+  .passthrough();
 
 const MissionInputSchema = z.object({
   name: z.string().min(1).max(80),
@@ -31,11 +77,48 @@ const MissionInputSchema = z.object({
   gravity: z.enum(['0g', '1/6g', '3/8g']),
   hull: z.object({
     type: z.enum(['rigid_cylinder', 'inflatable', 'surface_dome']),
-    diameter: z.number().finite().min(2).max(25),
-    length: z.number().finite().min(2).max(40),
-    decks: z.number().finite().min(1).max(3),
-    wallThickness: z.number().finite().min(0.05).max(1.5),
+    diameter: z.number().finite().min(GEOMETRY_LIMITS.minSpanM).max(GEOMETRY_LIMITS.maxSpanM),
+    length: z.number().finite().min(GEOMETRY_LIMITS.minSpanM).max(GEOMETRY_LIMITS.maxSpanM),
+    decks: z.number().int().min(GEOMETRY_LIMITS.minDecks).max(GEOMETRY_LIMITS.maxDecks),
+    wallThickness: z
+      .number()
+      .finite()
+      .min(GEOMETRY_LIMITS.minWallThicknessM)
+      .max(GEOMETRY_LIMITS.maxWallThicknessM),
+    deckHeight: z
+      .number()
+      .finite()
+      .min(GEOMETRY_LIMITS.minDeckHeightM)
+      .max(GEOMETRY_LIMITS.maxDeckHeightM)
+      .optional(),
+    totalHeight: z.number().finite().min(2).max(25).optional(),
+    footprintPreset: z
+      .enum([
+        'legacy_hull',
+        'rectangle',
+        'rounded_rectangle',
+        'circle',
+        'ellipse',
+        'regular_polygon',
+        'l_shape',
+        't_shape',
+        'custom_polygon',
+      ])
+      .optional(),
+    shapeConfig: z
+      .object({
+        cornerRadiusM: z.number().finite().min(0.25).max(10).optional(),
+        polygonSides: z.number().int().min(3).max(12).optional(),
+        wingRatio: z.number().finite().min(0.3).max(0.75).optional(),
+      })
+      .optional(),
+    customOutline: z.array(Point2DSchema).max(GEOMETRY_LIMITS.maxOuterVertices).optional(),
+    holes: z
+      .array(z.array(Point2DSchema).max(GEOMETRY_LIMITS.maxHoleVertices))
+      .max(GEOMETRY_LIMITS.maxHoles)
+      .optional(),
   }),
+  resources: MissionResourcesInputSchema.optional(),
 });
 
 const ZoneInputSchema = z
@@ -67,28 +150,33 @@ const CopilotReqSchema = z.object({
   question: z.string().trim().min(2).max(1200),
   mission: MissionInputSchema,
   zones: z.array(ZoneInputSchema).max(64),
-  activeDeck: z.number().int().min(0).max(2).default(0),
+  activeDeck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1).default(0),
   history: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().min(1).max(1500),
+        content: z.string().max(1500),
       })
     )
     .max(10)
-    .default([]),
+    .default([])
+    .transform((items) =>
+      items
+        .map((item) => ({ role: item.role, content: item.content.trim() }))
+        .filter((item) => item.content.length > 0)
+    ),
 });
 
 const AnalyzeReqSchema = z.object({
   mission: MissionInputSchema,
   zones: z.array(ZoneInputSchema).max(64),
-  activeDeck: z.number().int().min(0).max(2).default(0),
+  activeDeck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1).default(0),
 });
 
 const OptimizeReqSchema = z.object({
   mission: MissionInputSchema,
   zones: z.array(ZoneInputSchema).max(64),
-  activeDeck: z.number().int().min(0).max(2).default(0),
+  activeDeck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1).default(0),
   goal: z.string().trim().max(400).optional(),
 });
 
@@ -127,14 +215,17 @@ const RawLlmActionSchema = z.object({
     'add_zone',
     'apply_rule_fix',
   ]),
-  zoneId: z.string().optional(),
-  x: z.number().optional(),
-  y: z.number().optional(),
-  deck: z.number().int().optional(),
-  width: z.number().optional(),
-  height: z.number().optional(),
-  targetDeck: z.number().int().optional(),
-  rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(),
+  zoneId: z.string().nullish().transform((v) => v ?? undefined),
+  x: z.number().nullish().transform((v) => v ?? undefined),
+  y: z.number().nullish().transform((v) => v ?? undefined),
+  deck: z.number().int().nullish().transform((v) => v ?? undefined),
+  width: z.number().nullish().transform((v) => v ?? undefined),
+  height: z.number().nullish().transform((v) => v ?? undefined),
+  targetDeck: z.number().int().nullish().transform((v) => v ?? undefined),
+  rotation: z
+    .union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)])
+    .nullish()
+    .transform((v) => v ?? undefined),
   zoneType: z
     .enum([
       'crew_quarters',
@@ -147,10 +238,31 @@ const RawLlmActionSchema = z.object({
       'storm_shelter',
       'stowage',
     ])
-    .optional(),
-  violationId: z.string().optional(),
+    .nullish()
+    .transform((v) => v ?? undefined),
+  violationId: z.string().nullish().transform((v) => v ?? undefined),
   reason: z.string().min(1).max(320),
 });
+
+const NormalizedSeveritySchema = z
+  .string()
+  .nullish()
+  .transform((raw): 'critical' | 'high' | 'medium' | 'low' => {
+    const norm = (raw ?? 'medium').trim().toLowerCase();
+    if (norm === 'critical' || norm.includes('crit') || norm.includes('block') || norm.includes('fatal') || norm.startsWith('err')) {
+      return 'critical';
+    }
+    if (norm === 'high' || norm.includes('major') || norm.includes('severe')) {
+      return 'high';
+    }
+    if (norm === 'medium' || norm.includes('warn') || norm.includes('mod')) {
+      return 'medium';
+    }
+    if (norm === 'low' || norm.includes('info') || norm.includes('minor') || norm.includes('pass') || norm.includes('note')) {
+      return 'low';
+    }
+    return 'medium';
+  });
 
 const LlmCopilotOutputSchema = z.object({
   answer: z.string().min(1).max(4000),
@@ -159,17 +271,18 @@ const LlmCopilotOutputSchema = z.object({
       z.object({
         title: z.string().min(1).max(140),
         description: z.string().min(1).max(600),
-        severity: z.enum(['critical', 'high', 'medium', 'low']),
-        affectedZoneIds: z.array(z.string()).max(16).default([]),
+        severity: NormalizedSeveritySchema,
+        affectedZoneIds: z.array(z.string()).max(16).nullish().transform((v) => v ?? []),
         recommendedSolution: z.string().min(1).max(500),
         expectedImprovement: z.string().min(1).max(250),
-        reference: z.string().max(180).optional(),
+        reference: z.string().max(180).nullish().transform((v) => v ?? undefined),
       })
     )
     .max(8)
-    .default([]),
-  recommendedActions: z.array(RawLlmActionSchema).max(6).default([]),
-  references: z.array(z.string().max(180)).max(8).default([]),
+    .nullish()
+    .transform((v) => v ?? []),
+  recommendedActions: z.array(RawLlmActionSchema).max(6).nullish().transform((v) => v ?? []),
+  references: z.array(z.string().max(180)).max(8).nullish().transform((v) => v ?? []),
 });
 
 const LlmSafetyOutputSchema = z.object({
@@ -179,16 +292,17 @@ const LlmSafetyOutputSchema = z.object({
       z.object({
         title: z.string().min(1).max(140),
         description: z.string().min(1).max(600),
-        severity: z.enum(['critical', 'high', 'medium', 'low']),
-        affectedZoneIds: z.array(z.string()).max(16).default([]),
+        severity: NormalizedSeveritySchema,
+        affectedZoneIds: z.array(z.string()).max(16).nullish().transform((v) => v ?? []),
         recommendedSolution: z.string().min(1).max(500),
         expectedImprovement: z.string().min(1).max(250),
-        reference: z.string().max(180).optional(),
-        action: RawLlmActionSchema.optional(),
+        reference: z.string().max(180).nullish().transform((v) => v ?? undefined),
+        action: RawLlmActionSchema.nullish().transform((v) => v ?? undefined),
       })
     )
     .max(8)
-    .default([]),
+    .nullish()
+    .transform((v) => v ?? []),
 });
 
 const LlmOptimizeOutputSchema = z.object({
@@ -204,7 +318,11 @@ const LlmNlGenerateOutputSchema = z.object({
   rationale: z.string().min(1).max(1200),
   spec: z
     .object({
-      name: z.string().min(1).max(80).default('AI Mission Habitat'),
+      name: z
+        .string()
+        .max(80)
+        .nullish()
+        .transform((v) => (v && v.trim() ? v.trim() : 'AI Mission Habitat')),
       crewSize: z.number().int().min(2).max(12).nullable().optional(),
       durationDays: z.number().int().min(30).max(1000).nullable().optional(),
       gravity: z.enum(['0g', '1/6g', '3/8g']).nullable().optional(),
@@ -212,7 +330,11 @@ const LlmNlGenerateOutputSchema = z.object({
       decks: z.number().int().min(1).max(3).nullable().optional(),
       diameterM: z.number().min(4.2).max(12).nullable().optional(),
       lengthM: z.number().min(6).max(20).nullable().optional(),
-      priorities: z.array(z.string().max(80)).max(8).default([]),
+      priorities: z
+        .array(z.string().max(80))
+        .max(8)
+        .nullish()
+        .transform((v) => v ?? []),
       extraZones: z
         .array(
           z.enum([
@@ -228,9 +350,11 @@ const LlmNlGenerateOutputSchema = z.object({
           ])
         )
         .max(6)
-        .default([]),
+        .nullish()
+        .transform((v) => v ?? []),
     })
-    .optional(),
+    .nullish()
+    .transform((v) => v ?? undefined),
 });
 
 const LlmCompareOutputSchema = z.object({
@@ -300,12 +424,12 @@ const ACTION_OBJECT_SCHEMA = {
 };
 
 const SYSTEM_BASE_PROMPT = `You are the Adaption AI Spacecraft Habitability Engineer embedded in Space Habitat Studio.
-Analyze ONLY the exact numerical geometry, NASA-STD-3001 Vol 2 rule telemetry, A* egress distances, acoustics, contamination distances, airflow, and mission parameters provided in the JSON context.
+Analyze ONLY the exact numerical geometry (including custom polygons/holes), NASA-STD-3001 Vol 2 rule telemetry, A* egress distances, acoustics, contamination distances, airflow, and mission resource endurance provided in the JSON context.
 Rules:
-1. Never claim any layout is officially NASA-certified or flight-approved.
-2. Never invent rooms, coordinates, or compliance numbers not present in the context.
-3. Prefer verified NASA-STD-3001 Vol 2 references (§6.2 CO2/IMV, §6.6 Acoustics <=50 dBA sleep, §7.4 Bio-isolation >=3.0m, §8.2 Net Habitable Volume >=15-25 m³/crew, §8.7-1 Lighting >=108 lux, [V2 6095] Water-Wall shielding, [V2 8011] 0g local vertical) and HIDH NASA/SP-2010-3407.
-4. When recommending layout edits, provide concrete structured actions using exact zoneId or violationId values from the context.`;
+1. Never claim any layout is officially NASA-certified, ISRO-certified, flight-ready, or human-rated; distinguish modeled design heuristics from verified engineering rules and user-configured study assumptions.
+2. Never fabricate confidence percentages, rooms, coordinates, resource capacities, or compliance numbers not present in the context. An ECLSS zone alone does NOT provide unlimited oxygen, CO2 removal, or water recovery unless configured in resources.
+3. Prefer verified NASA-STD-3001 Vol 2 references (§6.2 CO2/IMV, §6.6 Acoustics <=50 dBA sleep, §7.4 Bio-isolation >=3.0m, §8.2 Net Habitable Volume >=15-25 m³/crew, §8.7-1 Lighting >=108 lux, [V2 6095] Water-Wall shielding, [V2 8011] 0g local vertical), HIDH NASA/SP-2010-3407, and NASA NTRS 20160005782 Table 1 for baseline metabolic study assumptions.
+4. When recommending layout edits, provide concrete structured actions using exact zoneId or violationId values from the context and respect custom outer hull boundaries, internal holes, and locked rooms.`;
 
 export function createAiRouter(adaptionClient: AdaptionClient) {
   const router = express.Router();
@@ -338,6 +462,14 @@ export function createAiRouter(adaptionClient: AdaptionClient) {
     }
 
     try {
+      const hullCheck = validateHullEditInput(parsedReq.data.mission.hull as MissionConfig['hull']);
+      if (!hullCheck.valid) {
+        res.status(400).json({
+          error: 'INVALID_HULL_GEOMETRY',
+          message: hullCheck.errors.join(' '),
+        });
+        return;
+      }
       const mission = sanitizeMissionConfig(parsedReq.data.mission as MissionConfig);
       const zones = sanitizeZonesInput(parsedReq.data.zones, mission);
       const report = evaluateHabitat(mission, zones);
@@ -464,6 +596,7 @@ export function createAiRouter(adaptionClient: AdaptionClient) {
       });
       const completion = await adaptionClient.runStructuredCompletion({
         schemaName: 'habitat_safety_analysis',
+        taskComplexity: 'complex',
         zodSchema: LlmSafetyOutputSchema,
         systemPrompt: SYSTEM_BASE_PROMPT,
         userPrompt: JSON.stringify({
@@ -560,6 +693,14 @@ export function createAiRouter(adaptionClient: AdaptionClient) {
     }
 
     try {
+      const hullCheck = validateHullEditInput(parsedReq.data.mission.hull as MissionConfig['hull']);
+      if (!hullCheck.valid) {
+        res.status(400).json({
+          error: 'INVALID_HULL_GEOMETRY',
+          message: hullCheck.errors.join(' '),
+        });
+        return;
+      }
       const mission = sanitizeMissionConfig(parsedReq.data.mission as MissionConfig);
       const zones = sanitizeZonesInput(parsedReq.data.zones, mission);
       const beforeReport = evaluateHabitat(mission, zones);
@@ -569,11 +710,12 @@ export function createAiRouter(adaptionClient: AdaptionClient) {
 
       const completion = await adaptionClient.runStructuredCompletion({
         schemaName: 'habitat_ai_optimize_plan',
+        taskComplexity: 'complex',
         zodSchema: LlmOptimizeOutputSchema,
         systemPrompt: SYSTEM_BASE_PROMPT,
         userPrompt: JSON.stringify({
-          task: 'Propose strategic zone moves, deck assignments, or missing safety zones to maximize habitability, acoustic privacy, circulation, multi-deck balance, and NASA-STD-3001 compliance.',
-          designerGoal: parsedReq.data.goal || 'Maximize readiness score, acoustic privacy, storage efficiency, and A* egress.',
+          task: 'Propose strategic zone moves, deck assignments, or missing safety zones to maximize habitability, acoustic privacy, circulation, multi-deck balance, and NASA-STD-3001 compliance without violating custom hull boundaries or locked rooms.',
+          designerGoal: parsedReq.data.goal || 'Maximize modeled design score, acoustic privacy, storage efficiency, and A* egress.',
           habitatContext: ctx,
         }),
         jsonSchema: {
@@ -588,62 +730,20 @@ export function createAiRouter(adaptionClient: AdaptionClient) {
         },
       });
 
-      // 1. Independently validate every AI-proposed action
-      const batch = validateActionBatch(
+      const proposal = buildHybridOptimizationProposal(
         mission,
         zones,
         completion.data.proposedActions,
-        parsedReq.data.activeDeck
-      );
-
-      // 2. Run mathematical optimizer on BOTH AI-guided seed AND original seed, pick strictly best verified candidate
-      const aiSeededOpt = autoOptimizeLayout(batch.finalMission, batch.finalZones, 42);
-      const baselineOpt = autoOptimizeLayout(mission, zones, 42);
-
-      const useAiSeeded =
-        aiSeededOpt.afterReport.score > baselineOpt.afterReport.score ||
-        (aiSeededOpt.afterReport.score === baselineOpt.afterReport.score &&
-          aiSeededOpt.afterReport.criticalCount <= baselineOpt.afterReport.criticalCount);
-
-      const chosenZones = useAiSeeded ? aiSeededOpt.zones : baselineOpt.zones;
-      const chosenReport = useAiSeeded ? aiSeededOpt.afterReport : baselineOpt.afterReport;
-
-      const reasonMap = new Map<string, string>();
-      for (const va of batch.validatedActions) {
-        if ('zoneId' in va.action && va.action.zoneId) {
-          reasonMap.set(va.action.zoneId, va.action.reason);
+        parsedReq.data.activeDeck,
+        {
+          strategySummary: completion.data.strategySummary,
+          reasons: completion.data.reasons,
+          usage: completion.usage,
         }
-      }
-
-      const changes = computeZoneChangesDiff(zones, chosenZones, reasonMap);
-      const { resolvedViolations, remainingViolations } = diffViolations(
-        beforeReport.violations,
-        chosenReport.violations
       );
 
       const out: AiOptimizeResponse = {
-        proposal: {
-          id: `ai-opt-${Date.now().toString(36)}`,
-          title: 'Adaption AI + Mathematical Hybrid Optimization',
-          strategySummary: completion.data.strategySummary,
-          beforeMission: mission,
-          beforeZones: zones,
-          beforeReport,
-          afterMission: batch.finalMission,
-          afterZones: chosenZones,
-          afterReport: chosenReport,
-          changes,
-          reasons:
-            completion.data.reasons.length > 0
-              ? completion.data.reasons
-              : [completion.data.strategySummary],
-          resolvedViolations,
-          remainingViolations,
-          aiGuidedActionsApplied: batch.validatedActions.length,
-          aiGuidedActionsRejected: batch.rejectedActions.length,
-          usage: completion.usage,
-          disclaimer: NON_CERTIFICATION_DISCLAIMER,
-        },
+        proposal,
         credits: adaptionClient.budgetTracker.getSummary(),
       };
       res.json(out);
@@ -684,9 +784,9 @@ If any of those 3 are missing, set needsClarification=true, list missingFields, 
             questions: { type: 'array', items: { type: 'string' } },
             rationale: { type: 'string' },
             spec: {
-              type: 'object',
+              type: ['object', 'null'],
               properties: {
-                name: { type: 'string' },
+                name: { type: ['string', 'null'] },
                 crewSize: { type: ['integer', 'null'] },
                 durationDays: { type: ['integer', 'null'] },
                 gravity: { type: ['string', 'null'], enum: ['0g', '1/6g', '3/8g', null] },

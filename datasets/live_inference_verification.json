@@ -1,0 +1,195 @@
+{
+  "verifiedAtUtc": "2026-12-12T07:02:57.460Z",
+  "backendUrl": "http://127.0.0.1:8787",
+  "status": {
+    "activeModel": "stack/space-habitat-engineer",
+    "mode": "stack",
+    "availableModelsCount": 10,
+    "availableModels": [
+      "gemma-4-26b-a4b-it",
+      "gemma-4-31b-it",
+      "glm-5.3-flash",
+      "glm-5.2",
+      "qwen3.5-397b",
+      "qwen3.8-27b",
+      "nemotron-SEA-LION-v4.8-120b-a12b",
+      "qwen-SEA-LION-v5-397b-a17b-plus",
+      "deepseek-v4-flash",
+      "deepseek-v4.1-flash-1017"
+    ]
+  },
+  "endpoints": {
+    "copilot1Deck": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 12097,
+        "inputTokens": 3436,
+        "cachedInputTokens": 0,
+        "outputTokens": 1042,
+        "estimatedCredits": 0.000664
+      },
+      "answerPreview": "Your compliance score is low (27/100) due to five critical violations involving acoustic interference, bio-contamination, and blocked emergency egress. Specifically, the Exercise room (ex-1) is creating critical noise violations for both crew quarters, and the",
+      "findingsCount": 3,
+      "validatedActionsCount": 1,
+      "rejectedActionsCount": 2,
+      "references": [
+        "NASA-STD-3001 Vol 2 §6.6 (Acoustics)",
+        "NASA-STD-3001 Vol 2 §7.4 (Bio-isolation)",
+        "NASA-STD-3001 Vol 2 §8.011 (0g Local Vertical)"
+      ]
+    },
+    "copilot3Deck": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 10413,
+        "inputTokens": 3338,
+        "cachedInputTokens": 0,
+        "outputTokens": 971,
+        "estimatedCredits": 0.000631
+      },
+      "answerPreview": "The 3-deck habitat for 6 crew is structurally sound with a high Net Habitable Volume (NHV) of 73.5 m³/crew, significantly exceeding the NASA-STD-3001 requirement of 15-25 m³/crew. Emergency egress is efficient, with the worst-case time to the storm shelter bei",
+      "findingsCount": 3,
+      "validatedActionsCount": 1,
+      "rejectedActionsCount": 1,
+      "references": [
+        "NASA-STD-3001 Vol 2 §6.6 Acoustics",
+        "NASA-STD-3001 Vol 2 §8.2 Net Habitable Volume",
+        "HIDH NASA/SP-2010-3407"
+      ]
+    },
+    "analyze1Deck": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 11936,
+        "inputTokens": 3391,
+        "cachedInputTokens": 0,
+        "outputTokens": 1137,
+        "estimatedCredits": 0.000692
+      },
+      "summaryPreview": "Analysis of the 'Cramped Faulty Baseline' reveals severe human-factors failures beyond the verified violations, specifically regarding the total lack of crew privacy, critical circulation bottlenecks creating a 'dead-end",
+      "findingsByProvenance": {
+        "verified_rule": 9,
+        "engineering_assumption": 0,
+        "ai_recommendation": 4
+      },
+      "validatedActionsCount": 1,
+      "rejectedActionsCount": 3
+    },
+    "analyze3Deck": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 13285,
+        "inputTokens": 3286,
+        "cachedInputTokens": 0,
+        "outputTokens": 1297,
+        "estimatedCredits": 0.000737
+      },
+      "summaryPreview": "Analysis of the 3-deck habitat reveals critical human-factors deficits regarding acoustic privacy for crew quarters, suboptimal stowage-to-functionality proximity, and potential circulation bottlenecks due to the linear ",
+      "findingsByProvenance": {
+        "verified_rule": 0,
+        "engineering_assumption": 0,
+        "ai_recommendation": 4
+      },
+      "validatedActionsCount": 3,
+      "rejectedActionsCount": 1
+    },
+    "optimize1Deck": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 8072,
+        "inputTokens": 3350,
+        "cachedInputTokens": 0,
+        "outputTokens": 731,
+        "estimatedCredits": 0.00055
+      },
+      "beforeScore": 27,
+      "afterScore": 100,
+      "changesCount": 10,
+      "resolvedViolationsCount": 9,
+      "remainingViolationsCount": 0,
+      "aiGuidedActionsApplied": 2,
+      "aiGuidedActionsRejected": 3,
+      "strategySummary": "Relocate high-noise and contamination sources (Exercise, Hygiene) to the far end of the habitat to isolate them from sleep quarters, resolve the critical contamination conflict between the Galley and Hygiene zones, and clear a central longitudinal corridor for emergency egress to the airlock."
+    },
+    "nlGenerateDetailed": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 2344,
+        "inputTokens": 1269,
+        "cachedInputTokens": 0,
+        "outputTokens": 177,
+        "estimatedCredits": 0.000174
+      },
+      "status": "generated",
+      "parsedSpec": {
+        "name": "Mars Surface Habitat",
+        "crewSize": 6,
+        "durationDays": 180,
+        "gravity": "3/8g",
+        "hullType": "surface_dome",
+        "decks": 3
+      },
+      "generatedScore": 78,
+      "zoneCount": 13
+    },
+    "nlGenerateUnderspecified": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 1527,
+        "inputTokens": 1241,
+        "cachedInputTokens": 0,
+        "outputTokens": 207,
+        "estimatedCredits": 0.000182
+      },
+      "status": "needs_clarification",
+      "missingFields": [
+        "crewSize",
+        "durationDays",
+        "gravity"
+      ],
+      "questionsCount": 3
+    },
+    "compareExplain": {
+      "usage": {
+        "model": "gemma-4-31b-it",
+        "endpoint": "responses",
+        "latencyMs": 4755,
+        "inputTokens": 3451,
+        "cachedInputTokens": 0,
+        "outputTokens": 423,
+        "estimatedCredits": 0.000454
+      },
+      "verdictSummary": "Candidate B represents a significant habitability recovery over Baseline A, moving from a non-compliant state (Score: 27) to a fully compliant state (Score: 100). The primary deterministic difference is the resolution of all critical and warning violations through the strategic relocation of 10 zones to clear corridors and buffer hazards.",
+      "keyImprovements": [
+        "Eliminated 5 critical violations and 4 warning violations present in Baseline A.",
+        "Resolved 3 acoustic violations and 2 contamination violations through zone repositioning.",
+        "Corrected egress failure: overallReachable transitioned from false (Baseline A) to true (Candidate B), with a worst-case airlock distance of 9.46m.",
+        "Optimized 0g local-vertical orientation for cq-2 by rotating from 90° to 0°.",
+        "Improved spatial distribution by shifting high-noise/hazard zones (ex-1, galley-1, med-1, eclss-1, stow-1) by distances ranging from 4.5m to 7.0m."
+      ],
+      "tradeOffs": [
+        "The layout achieves full compliance and egress reachability without increasing the estimated mass (37,381 kg) or launch cost (467.3M), indicating the improvements were purely geometric rather than additive."
+      ],
+      "recommendedNextSteps": [
+        "Verify that the new coordinates for ex-1 (x:8.5, y:0.25) and galley-1 (x:8.25, y:4) maintain sufficient acoustic separation to prevent noise bleed into the crew quarters (cq-1, cq-2).",
+        "Confirm that the shift of the Radiation Storm Shelter (shelter-1) to x:5.75, y:4 maintains optimal shielding alignment with the hull's water-wall bonus."
+      ]
+    }
+  },
+  "sessionCreditSummaryAfterChecks": {
+    "sessionRequests": 8,
+    "sessionInputTokens": 22762,
+    "sessionCachedTokens": 0,
+    "sessionOutputTokens": 5985,
+    "sessionEstimatedCredits": 0.004084,
+    "dailyBudgetCredits": 25,
+    "remainingBudgetCredits": 24.995916
+  }
+}

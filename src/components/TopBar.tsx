@@ -94,9 +94,9 @@ export const TopBar: React.FC = () => {
         : 'bg-emerald-100 text-emerald-800 border-emerald-200';
 
   return (
-    <header className="min-h-12 shrink-0 frosted-bar border-b border-[var(--border-subtle)] px-2.5 lg:px-3 py-1 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 select-none z-20">
+    <header className="min-h-12 shrink-0 frosted-bar border-b border-[var(--border-subtle)] px-2 lg:px-3 py-1 flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 select-none z-20">
       {/* Left: App Title + Preset Dropdown + Reset + Undo/Redo */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1 min-w-0 shrink-0">
         <button
           type="button"
           onClick={() => setViewportMode('2d')}
@@ -123,7 +123,7 @@ export const TopBar: React.FC = () => {
             aria-label="Habitat Preset"
             value={activePresetId}
             onChange={(e) => loadPreset(e.target.value)}
-            className="bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium rounded-md px-2 py-1 max-w-[125px] sm:max-w-[175px] xl:max-w-[215px] truncate outline-none focus:border-sky-600 cursor-pointer transition-colors"
+            className="bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium rounded-md px-1.5 py-1 w-[118px] sm:w-[136px] 2xl:w-[205px] truncate outline-none focus:border-sky-600 cursor-pointer transition-colors shrink-0"
           >
             {HABITAT_PRESETS.map((p) => (
               <option key={p.id} value={p.id}>
@@ -171,10 +171,12 @@ export const TopBar: React.FC = () => {
           <button
             type="button"
             onClick={undoRuleFix}
+            aria-label="Back (Undo Fix)"
             title={`Undo Fix: ${lastRuleFix.actionTaken}`}
-            className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer shrink-0"
+            className="hidden xl:inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <span>← Back (Undo Fix)</span>
+            <span className="2xl:hidden">← Undo</span>
+            <span className="hidden 2xl:inline">← Back (Undo Fix)</span>
           </button>
         )}
       </div>
@@ -226,7 +228,7 @@ export const TopBar: React.FC = () => {
               aria-label="Simulate Drill"
               value={activeDrill}
               onChange={(e) => startDrill(e.target.value as DrillScenario)}
-              className="pl-6.5 pr-2 py-1 rounded-md text-xs font-medium bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none focus:border-sky-600 cursor-pointer transition-colors"
+              className="pl-6.5 pr-1.5 py-1 rounded-md text-xs font-medium bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none focus:border-sky-600 cursor-pointer transition-colors max-w-[108px] 2xl:max-w-[185px] truncate"
             >
               <option value="none">Simulate Drill…</option>
               <option value="hull_breach">1. Micrometeorite Hull Breach</option>
@@ -275,6 +277,8 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveView(activeView === 'weather' ? 'studio' : 'weather')}
+          aria-label={`Solar Storm ${stormStress.verdict}`}
+          title="Live NOAA GOES Solar Storm Stress Test"
           className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             activeView === 'weather'
               ? 'bg-sky-50 text-sky-900 border-sky-300'
@@ -282,7 +286,7 @@ export const TopBar: React.FC = () => {
           }`}
         >
           <Flame className="w-3.5 h-3.5 text-amber-600" />
-          <span className="hidden xl:inline">Solar Storm</span>
+          <span className="hidden 2xl:inline">Solar Storm</span>
           <span
             className={`text-[10px] font-mono-telemetry font-semibold px-1.5 rounded-full border ${stormBadgeCls}`}
           >
@@ -293,6 +297,7 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setJudgeTour(!judgeTourActive, 0)}
+          aria-label="Demo Tour"
           className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             judgeTourActive
               ? 'bg-sky-600 text-white border-sky-700'
@@ -301,7 +306,7 @@ export const TopBar: React.FC = () => {
           title="Launch 4-Step Demo Tour"
         >
           <PlayCircle className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">Demo Tour</span>
+          <span className="hidden 2xl:inline">Demo Tour</span>
         </button>
 
         <button
@@ -318,6 +323,7 @@ export const TopBar: React.FC = () => {
               setMobileDrawer('right');
             }
           }}
+          aria-label="AI Copilot"
           className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             activeView === 'studio' && rightPanelTab === 'copilot' && !rightSidebarCollapsed
               ? 'bg-sky-600 text-white border-sky-700'
@@ -335,14 +341,15 @@ export const TopBar: React.FC = () => {
             }`}
           />
           <Bot className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">AI Copilot</span>
+          <span className="hidden lg:inline 2xl:hidden">Copilot</span>
+          <span className="hidden 2xl:inline">AI Copilot</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAuditModalOpen(true)}
           title="Export NASA-STD-3001 Verification Report (JSON / HTML / PDF)"
-          className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--text-primary)] hover:bg-slate-800 text-white transition-colors cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Export</span>

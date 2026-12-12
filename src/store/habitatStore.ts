@@ -5,11 +5,15 @@ import {
   DrillScenario,
   EgressPoint,
   EvaluationReport,
+  HullChangePreview,
   HullGeometry,
   LayoutSnapshot,
   LightingMode,
   MissionConfig,
+  MissionResourcesConfig,
   OptimizationSummary,
+  Point2D,
+  ResupplyEvent,
   SpaceWeatherTelemetry,
   StormPresetId,
   StormStressResult,
@@ -33,15 +37,27 @@ import {
   snapPointToWalkableFloor,
 } from '../engine/egressAStar';
 import {
+  findInteriorAnchor,
+  normalizeCustomPolygons,
+  ringBounds,
+} from '../engine/polygonGeometry';
+import {
+  applyHullResolution,
   clampZoneToHull,
   getHullBounds,
   getRectOverlapArea,
+  getResolvedFootprint,
   isRectInsideHull,
-  resolveDeckAndHullCollisions,
+  previewHullChange,
   sanitizeMissionConfig,
   sanitizeZoneNode,
   snapToGrid,
+  validateHullEditInput,
 } from '../engine/hullMath';
+import {
+  createOpenLoopBaselineResources,
+  createRegenerativeStudyResources,
+} from '../engine/resourcesEngine';
 import {
   evaluateStormShelterStress,
   fetchNoaaSpaceWeather,
@@ -102,11 +118,21 @@ export function resolveActiveWalkRoute(
     .filter((p) => p.deck === activeDeck && p.reachable && p.points.length >= 2)
     .sort((a, b) => b.distanceM - a.distanceM);
 
+  const resolved = getResolvedFootprint(mission.hull);
+  const safeAnchor = findInteriorAnchor(resolved.usableOuter, resolved.usableHoles, {
+    x: wall + 0.9,
+    y: depth / 2,
+  });
+  const safeEndAnchor = findInteriorAnchor(resolved.usableOuter, resolved.usableHoles, {
+    x: width - wall - 1.2,
+    y: depth / 2,
+  });
+
   const fallbackA: EgressPoint =
     deckReachable[0]?.points[0] ??
-    snapPointToWalkableFloor(mission.hull, deckZones, wall + 0.9, depth / 2, deckHazards) ?? {
-      x: Number((wall + 0.9).toFixed(2)),
-      y: Number((depth / 2).toFixed(2)),
+    snapPointToWalkableFloor(mission.hull, deckZones, safeAnchor.x, safeAnchor.y, deckHazards) ?? {
+      x: Number(safeAnchor.x.toFixed(2)),
+      y: Number(safeAnchor.y.toFixed(2)),
     };
 
   const fallbackB: EgressPoint =
@@ -114,12 +140,12 @@ export function resolveActiveWalkRoute(
     snapPointToWalkableFloor(
       mission.hull,
       deckZones,
-      width - wall - 1.2,
-      depth / 2,
+      safeEndAnchor.x,
+      safeEndAnchor.y,
       deckHazards
     ) ?? {
-      x: Number((width - wall - 1.2).toFixed(2)),
-      y: Number((depth / 2).toFixed(2)),
+      x: Number(safeEndAnchor.x.toFixed(2)),
+      y: Number(safeEndAnchor.y.toFixed(2)),
     };
 
   if (!walkPointA && !walkPointB) {
@@ -163,11 +189,34 @@ export function resolveActiveWalkRoute(
   };
 }
 
+export type OutlineEditorMode = 'draw_outer' | 'edit_vertices' | 'draw_hole' | 'edit_holes';
+
+export interface OutlineEditorSnapshot {
+  outer: Point2D[];
+  holes: Point2D[][];
+}
+
+export interface OutlineEditorState {
+  active: boolean;
+  mode: OutlineEditorMode;
+  outer: Point2D[];
+  holes: Point2D[][];
+  activeHoleIndex: number | null;
+  draftPoints: Point2D[];
+  gridSnapM: number;
+  past: OutlineEditorSnapshot[];
+  future: OutlineEditorSnapshot[];
+}
+
 export interface HabitatState {
   activePresetId: string;
   mission: MissionConfig;
   zones: ZoneNode[];
   report: EvaluationReport;
+
+  pendingHullPreview: HullChangePreview | null;
+  hullValidationError: string | null;
+  outlineEditor: OutlineEditorState;
 
   activeDeck: number;
   activeView: ActiveView;
@@ -227,6 +276,33 @@ export interface HabitatState {
   loadPreset: (presetId: string) => void;
   updateMission: (partial: Partial<Omit<MissionConfig, 'hull'>>) => void;
   updateHull: (partial: Partial<HullGeometry>) => void;
+  requestHullChange: (partialOrHull: Partial<HullGeometry>) => { ok: boolean; errors: string[] };
+  confirmHullChange: (strategy: 'relocate_unlocked' | 'keep_flagged') => void;
+  cancelHullPreview: () => void;
+  clearHullValidationError: () => void;
+  openOutlineEditor: (mode?: OutlineEditorMode) => void;
+  closeOutlineEditor: () => void;
+  setOutlineEditorMode: (mode: OutlineEditorMode) => void;
+  setOutlineActiveHoleIndex: (idx: number | null) => void;
+  setOutlineGridSnap: (snapM: number) => void;
+  addOutlineDraftVertex: (pt: Point2D) => void;
+  undoOutlineDraftPoint: () => void;
+  finishOutlineDraftPolygon: () => void;
+  moveOutlineVertex: (kind: 'outer' | 'hole', holeIdx: number, vertexIdx: number, pt: Point2D) => void;
+  insertOutlineVertex: (kind: 'outer' | 'hole', holeIdx: number, afterIdx: number, pt: Point2D) => void;
+  deleteOutlineVertex: (kind: 'outer' | 'hole', holeIdx: number, vertexIdx: number) => void;
+  deleteOutlineHole: (holeIdx: number) => void;
+  setOutlineRingCoords: (kind: 'outer' | 'hole', holeIdx: number, points: Point2D[]) => void;
+  undoOutlineEdit: () => void;
+  redoOutlineEdit: () => void;
+  applyOutlineEditor: () => { ok: boolean; errors: string[] };
+  initResourcesPreset: (preset: 'open_loop_table1' | 'regenerative_study') => void;
+  updateResources: (partial: Partial<MissionResourcesConfig>) => void;
+  clearResourcesConfig: () => void;
+  addResupplyEvent: (ev: Omit<ResupplyEvent, 'id'>) => void;
+  removeResupplyEvent: (id: string) => void;
+  exportWorkspaceJson: () => string;
+  importWorkspaceJson: (jsonText: string) => { ok: boolean; error?: string };
   addZone: (type: ZoneType, x?: number, y?: number) => void;
   updateZone: (id: string, partial: Partial<ZoneNode>, recordHistory?: boolean) => void;
   moveZone: (id: string, x: number, y: number, recordHistory?: boolean) => void;
@@ -357,6 +433,7 @@ function loadPersistedSnapshots(): LayoutSnapshot[] {
       if (zs.length === 0 && item.zones.length > 0) continue;
       const rep = evaluateHabitat(m, zs);
       rebuilt.push({
+        schemaVersion: Number(item.schemaVersion) || 2,
         id: item.id,
         name: String(item.name || m.name).slice(0, 60),
         timestamp: Number(item.timestamp) || Date.now(),
@@ -376,6 +453,7 @@ function persistSnapshots(snapshots: LayoutSnapshot[]) {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const compact = snapshots.slice(-24).map((s) => ({
+      schemaVersion: 2,
       id: s.id,
       name: s.name,
       timestamp: s.timestamp,
@@ -391,6 +469,7 @@ function persistSnapshots(snapshots: LayoutSnapshot[]) {
 const initialSnapshots = loadPersistedSnapshots();
 
 interface PersistedWorkspaceState {
+  schemaVersion?: number;
   activePresetId: string;
   mission: MissionConfig;
   zones: ZoneNode[];
@@ -448,6 +527,7 @@ function loadPersistedWorkspace(): PersistedWorkspaceState | null {
       : [];
 
     return {
+      schemaVersion: 2,
       activePresetId,
       mission,
       zones,
@@ -462,7 +542,10 @@ function loadPersistedWorkspace(): PersistedWorkspaceState | null {
 function persistWorkspace(ws: PersistedWorkspaceState) {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(ws));
+    window.localStorage.setItem(
+      WORKSPACE_STORAGE_KEY,
+      JSON.stringify({ ...ws, schemaVersion: 2 })
+    );
   } catch {
     // Ignore storage quota or private-mode errors cleanly
   }
@@ -557,10 +640,19 @@ function findOpenPlacement(
   h: number
 ): { x: number; y: number } {
   const { width, depth, wall } = getHullBounds(mission.hull);
+  const preset = mission.hull.footprintPreset ?? 'legacy_hull';
+  const resolved = getResolvedFootprint(mission.hull);
+  const uBounds = resolved.usableBounds;
+  const startX = preset === 'legacy_hull' ? snapToGrid(wall + 0.25) : snapToGrid(uBounds.minX);
+  const endX = preset === 'legacy_hull' ? width - wall - w : uBounds.maxX - w;
+  const startY = preset === 'legacy_hull' ? snapToGrid(wall + 0.25) : snapToGrid(uBounds.minY);
+  const endY = preset === 'legacy_hull' ? depth - wall - h : uBounds.maxY - h;
+  const stepX = uBounds.width > 22 ? 0.5 : 0.25;
+  const stepY = uBounds.depth > 16 ? 0.5 : 0.25;
   const deckZones = zones.filter((z) => z.deck === deck);
 
-  for (let y = snapToGrid(wall + 0.25); y <= depth - wall - h; y += 0.25) {
-    for (let x = snapToGrid(wall + 0.25); x <= width - wall - w; x += 0.25) {
+  for (let y = startY; y <= endY + 0.01; y += stepY) {
+    for (let x = startX; x <= endX + 0.01; x += stepX) {
       const sx = snapToGrid(x);
       const sy = snapToGrid(y);
       if (!isRectInsideHull(sx, sy, w, h, mission.hull)) continue;
@@ -581,10 +673,60 @@ function findOpenPlacement(
       }
     }
   }
+  const anchor = findInteriorAnchor(resolved.usableOuter, resolved.usableHoles, {
+    x: (startX + endX) / 2,
+    y: (startY + endY) / 2,
+  });
   return {
-    x: snapToGrid(Math.max(wall + 0.25, (width - w) / 2)),
-    y: snapToGrid(Math.max(wall + 0.25, (depth - h) / 2)),
+    x: snapToGrid(Math.max(uBounds.minX, anchor.x - w / 2)),
+    y: snapToGrid(Math.max(uBounds.minY, anchor.y - h / 2)),
   };
+}
+
+const DEFAULT_OUTLINE_EDITOR_STATE: OutlineEditorState = {
+  active: false,
+  mode: 'edit_vertices',
+  outer: [],
+  holes: [],
+  activeHoleIndex: null,
+  draftPoints: [],
+  gridSnapM: 0.25,
+  past: [],
+  future: [],
+};
+
+function mergeHullPatch(current: HullGeometry, partial: Partial<HullGeometry>): HullGeometry {
+  const nextRaw: HullGeometry = { ...current, ...partial };
+  const preset = nextRaw.footprintPreset ?? 'legacy_hull';
+  if (
+    (preset === 'legacy_hull' && nextRaw.type === 'surface_dome') ||
+    preset === 'circle'
+  ) {
+    nextRaw.length = nextRaw.diameter;
+  } else if (
+    current.type === 'surface_dome' &&
+    partial.type &&
+    partial.type !== 'surface_dome' &&
+    !partial.length
+  ) {
+    nextRaw.length = Math.max(12.0, nextRaw.diameter * 1.8);
+  } else if (partial.footprintPreset && partial.footprintPreset !== 'custom_polygon') {
+    // Switching to parametric preset clears stale freeform outline
+    delete nextRaw.customOutline;
+  }
+  if (partial.footprintPreset === 'custom_polygon' && !nextRaw.customOutline) {
+    const resolved = getResolvedFootprint(current);
+    nextRaw.customOutline = resolved.outer.map((p) => ({ ...p }));
+  }
+  if (typeof partial.totalHeight === 'number' && partial.deckHeight === undefined) {
+    const decks = Math.max(1, nextRaw.decks || 1);
+    nextRaw.deckHeight = Number((partial.totalHeight / decks).toFixed(2));
+  }
+  if (typeof partial.deckHeight === 'number') {
+    const decks = Math.max(1, nextRaw.decks || 1);
+    nextRaw.totalHeight = Number((partial.deckHeight * decks).toFixed(2));
+  }
+  return nextRaw;
 }
 
 export const useHabitatStore = create<HabitatState>((set, get) => ({
@@ -592,6 +734,10 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   mission: bootMission,
   zones: bootZones,
   report: bootReport,
+
+  pendingHullPreview: null,
+  hullValidationError: null,
+  outlineEditor: DEFAULT_OUTLINE_EDITOR_STATE,
 
   activeDeck: bootActiveDeck,
   activeView: 'studio',
@@ -706,34 +852,571 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   updateHull: (partial) => {
     const state = get();
-    const nextHullRaw: HullGeometry = { ...state.mission.hull, ...partial };
-    if (nextHullRaw.type === 'surface_dome') {
-      nextHullRaw.length = nextHullRaw.diameter;
-    } else if (state.mission.hull.type === 'surface_dome' && partial.type && !partial.length) {
-      nextHullRaw.length = Math.max(12.0, nextHullRaw.diameter * 1.8);
+    const candidateRaw = mergeHullPatch(state.mission.hull, partial);
+    const check = validateHullEditInput(candidateRaw);
+    if (!check.valid) {
+      set({ hullValidationError: check.errors.join(' ') });
+      return;
     }
-    const mission = sanitizeMissionConfig({ ...state.mission, hull: nextHullRaw });
-    const clampedZones = state.zones.map((z) => clampZoneToHull(z, mission.hull));
-    const decksReduced = mission.hull.decks < state.mission.hull.decks;
-    const shrankBounds =
-      mission.hull.diameter < state.mission.hull.diameter ||
-      mission.hull.length < state.mission.hull.length ||
-      mission.hull.type !== state.mission.hull.type;
-    const nextZones =
-      decksReduced || shrankBounds
-        ? resolveDeckAndHullCollisions(mission, clampedZones)
-        : clampedZones;
+    const { mission, zones: nextZones } = applyHullResolution(
+      state.mission,
+      state.zones,
+      check.hull,
+      'relocate_unlocked'
+    );
     const activeDeck = Math.min(state.activeDeck, mission.hull.decks - 1);
     const { report, stormStress } = recompute(mission, nextZones, state.weather);
     set({
       mission,
       zones: nextZones,
       activeDeck,
+      pendingHullPreview: null,
+      hullValidationError: null,
       report,
       stormStress,
       past: pushHistory(state),
       future: [],
     });
+  },
+
+  requestHullChange: (partial) => {
+    const state = get();
+    const candidateRaw = mergeHullPatch(state.mission.hull, partial);
+    const preview = previewHullChange(state.mission, state.zones, candidateRaw);
+    if (!preview.valid) {
+      set({ hullValidationError: preview.errors.join(' '), pendingHullPreview: null });
+      return { ok: false, errors: preview.errors };
+    }
+    if (preview.invalidZoneIds.length === 0) {
+      const mission = sanitizeMissionConfig({ ...state.mission, hull: preview.proposedHull });
+      const activeDeck = Math.min(state.activeDeck, mission.hull.decks - 1);
+      const { report, stormStress } = recompute(mission, state.zones, state.weather);
+      set({
+        mission,
+        activeDeck,
+        pendingHullPreview: null,
+        hullValidationError: null,
+        report,
+        stormStress,
+        past: pushHistory(state),
+        future: [],
+      });
+      return { ok: true, errors: [] };
+    }
+    set({ pendingHullPreview: preview, hullValidationError: null });
+    return { ok: true, errors: [] };
+  },
+
+  confirmHullChange: (strategy) => {
+    const state = get();
+    const preview = state.pendingHullPreview;
+    if (!preview || !preview.valid) return;
+    const { mission, zones: nextZones } = applyHullResolution(
+      state.mission,
+      state.zones,
+      preview.proposedHull,
+      strategy
+    );
+    const activeDeck = Math.min(state.activeDeck, mission.hull.decks - 1);
+    const { report, stormStress } = recompute(mission, nextZones, state.weather);
+    set({
+      mission,
+      zones: nextZones,
+      activeDeck,
+      pendingHullPreview: null,
+      hullValidationError: null,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  cancelHullPreview: () => set({ pendingHullPreview: null, hullValidationError: null }),
+  clearHullValidationError: () => set({ hullValidationError: null }),
+
+  openOutlineEditor: (mode = 'edit_vertices') => {
+    const state = get();
+    const resolved = getResolvedFootprint(state.mission.hull);
+    set({
+      hullValidationError: null,
+      pendingHullPreview: null,
+      outlineEditor: {
+        active: true,
+        mode,
+        outer: resolved.outer.map((p) => ({ ...p })),
+        holes: resolved.holes.map((h) => h.map((p) => ({ ...p }))),
+        activeHoleIndex: resolved.holes.length > 0 ? 0 : null,
+        draftPoints: [],
+        gridSnapM: 0.25,
+        past: [],
+        future: [],
+      },
+    });
+  },
+
+  closeOutlineEditor: () =>
+    set((s) => ({
+      hullValidationError: null,
+      outlineEditor: { ...s.outlineEditor, active: false, draftPoints: [] },
+    })),
+
+  setOutlineEditorMode: (mode) =>
+    set((s) => ({
+      hullValidationError: null,
+      outlineEditor: {
+        ...s.outlineEditor,
+        mode,
+        draftPoints: [],
+      },
+    })),
+
+  setOutlineActiveHoleIndex: (idx) =>
+    set((s) => ({
+      outlineEditor: { ...s.outlineEditor, activeHoleIndex: idx },
+    })),
+
+  setOutlineGridSnap: (snapM) =>
+    set((s) => ({
+      outlineEditor: { ...s.outlineEditor, gridSnapM: snapM > 0 ? snapM : 0 },
+    })),
+
+  addOutlineDraftVertex: (pt) => {
+    const state = get();
+    const oe = state.outlineEditor;
+    if (!oe.active || (oe.mode !== 'draw_outer' && oe.mode !== 'draw_hole')) return;
+    const snap = (v: number) =>
+      oe.gridSnapM > 0 ? Number((Math.round(v / oe.gridSnapM) * oe.gridSnapM).toFixed(3)) : Number(v.toFixed(3));
+    const nx = snap(pt.x);
+    const ny = snap(pt.y);
+    if (oe.draftPoints.length >= 3) {
+      const first = oe.draftPoints[0];
+      if (Math.hypot(nx - first.x, ny - first.y) <= 0.45) {
+        get().finishOutlineDraftPolygon();
+        return;
+      }
+    }
+    const last = oe.draftPoints[oe.draftPoints.length - 1];
+    if (last && Math.hypot(nx - last.x, ny - last.y) < 0.15) return;
+    set({
+      outlineEditor: {
+        ...oe,
+        draftPoints: [...oe.draftPoints, { x: nx, y: ny }],
+      },
+    });
+  },
+
+  undoOutlineDraftPoint: () =>
+    set((s) => ({
+      outlineEditor: {
+        ...s.outlineEditor,
+        draftPoints: s.outlineEditor.draftPoints.slice(0, -1),
+      },
+    })),
+
+  finishOutlineDraftPolygon: () => {
+    const state = get();
+    const oe = state.outlineEditor;
+    if (oe.draftPoints.length < 3) {
+      set({ hullValidationError: 'A closed outline or hole needs at least 3 vertices.' });
+      return;
+    }
+    const prevSnap: OutlineEditorSnapshot = {
+      outer: structuredClone(oe.outer),
+      holes: structuredClone(oe.holes),
+    };
+    if (oe.mode === 'draw_outer') {
+      set({
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          mode: 'edit_vertices',
+          outer: oe.draftPoints.map((p) => ({ ...p })),
+          draftPoints: [],
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      });
+    } else if (oe.mode === 'draw_hole') {
+      const nextHoles = [...oe.holes, oe.draftPoints.map((p) => ({ ...p }))];
+      set({
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          mode: 'edit_holes',
+          holes: nextHoles,
+          activeHoleIndex: nextHoles.length - 1,
+          draftPoints: [],
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      });
+    }
+  },
+
+  moveOutlineVertex: (kind, holeIdx, vertexIdx, pt) =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      const snap = (v: number) =>
+        oe.gridSnapM > 0 ? Number((Math.round(v / oe.gridSnapM) * oe.gridSnapM).toFixed(3)) : Number(v.toFixed(3));
+      const nextPt = { x: snap(pt.x), y: snap(pt.y) };
+      const prevSnap: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      if (kind === 'outer') {
+        if (vertexIdx < 0 || vertexIdx >= oe.outer.length) return {};
+        const nextOuter = oe.outer.map((v, i) => (i === vertexIdx ? nextPt : v));
+        return {
+          hullValidationError: null,
+          outlineEditor: {
+            ...oe,
+            outer: nextOuter,
+            past: [...oe.past.slice(-29), prevSnap],
+            future: [],
+          },
+        };
+      }
+      if (holeIdx < 0 || holeIdx >= oe.holes.length) return {};
+      const targetHole = oe.holes[holeIdx];
+      if (vertexIdx < 0 || vertexIdx >= targetHole.length) return {};
+      const nextHoles = oe.holes.map((h, hi) =>
+        hi === holeIdx ? h.map((v, vi) => (vi === vertexIdx ? nextPt : v)) : h
+      );
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          holes: nextHoles,
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      };
+    }),
+
+  insertOutlineVertex: (kind, holeIdx, afterIdx, pt) =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      const snap = (v: number) =>
+        oe.gridSnapM > 0 ? Number((Math.round(v / oe.gridSnapM) * oe.gridSnapM).toFixed(3)) : Number(v.toFixed(3));
+      const newPt = { x: snap(pt.x), y: snap(pt.y) };
+      const prevSnap: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      if (kind === 'outer') {
+        const nextOuter = [...oe.outer];
+        nextOuter.splice(afterIdx + 1, 0, newPt);
+        return {
+          hullValidationError: null,
+          outlineEditor: {
+            ...oe,
+            outer: nextOuter,
+            past: [...oe.past.slice(-29), prevSnap],
+            future: [],
+          },
+        };
+      }
+      if (holeIdx < 0 || holeIdx >= oe.holes.length) return {};
+      const nextHoles = oe.holes.map((h, hi) => {
+        if (hi !== holeIdx) return h;
+        const copy = [...h];
+        copy.splice(afterIdx + 1, 0, newPt);
+        return copy;
+      });
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          holes: nextHoles,
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      };
+    }),
+
+  deleteOutlineVertex: (kind, holeIdx, vertexIdx) =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      const prevSnap: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      if (kind === 'outer') {
+        if (oe.outer.length <= 3) return {};
+        return {
+          hullValidationError: null,
+          outlineEditor: {
+            ...oe,
+            outer: oe.outer.filter((_, i) => i !== vertexIdx),
+            past: [...oe.past.slice(-29), prevSnap],
+            future: [],
+          },
+        };
+      }
+      if (holeIdx < 0 || holeIdx >= oe.holes.length) return {};
+      const targetHole = oe.holes[holeIdx];
+      if (targetHole.length <= 3) return {};
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          holes: oe.holes.map((h, hi) =>
+            hi === holeIdx ? h.filter((_, vi) => vi !== vertexIdx) : h
+          ),
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      };
+    }),
+
+  deleteOutlineHole: (holeIdx) =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      if (holeIdx < 0 || holeIdx >= oe.holes.length) return {};
+      const prevSnap: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      const nextHoles = oe.holes.filter((_, i) => i !== holeIdx);
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          holes: nextHoles,
+          activeHoleIndex: nextHoles.length > 0 ? Math.max(0, holeIdx - 1) : null,
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      };
+    }),
+
+  setOutlineRingCoords: (kind, holeIdx, points) =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      const prevSnap: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      if (kind === 'outer') {
+        return {
+          hullValidationError: null,
+          outlineEditor: {
+            ...oe,
+            outer: points.map((p) => ({ ...p })),
+            past: [...oe.past.slice(-29), prevSnap],
+            future: [],
+          },
+        };
+      }
+      if (holeIdx < 0 || holeIdx >= oe.holes.length) return {};
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          holes: oe.holes.map((h, hi) => (hi === holeIdx ? points.map((p) => ({ ...p })) : h)),
+          past: [...oe.past.slice(-29), prevSnap],
+          future: [],
+        },
+      };
+    }),
+
+  undoOutlineEdit: () =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      if (oe.past.length === 0) return {};
+      const prev = oe.past[oe.past.length - 1];
+      const cur: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          outer: prev.outer,
+          holes: prev.holes,
+          past: oe.past.slice(0, -1),
+          future: [cur, ...oe.future.slice(0, 29)],
+        },
+      };
+    }),
+
+  redoOutlineEdit: () =>
+    set((s) => {
+      const oe = s.outlineEditor;
+      if (oe.future.length === 0) return {};
+      const next = oe.future[0];
+      const cur: OutlineEditorSnapshot = {
+        outer: structuredClone(oe.outer),
+        holes: structuredClone(oe.holes),
+      };
+      return {
+        hullValidationError: null,
+        outlineEditor: {
+          ...oe,
+          outer: next.outer,
+          holes: next.holes,
+          past: [...oe.past.slice(-29), cur],
+          future: oe.future.slice(1),
+        },
+      };
+    }),
+
+  applyOutlineEditor: () => {
+    const state = get();
+    const oe = state.outlineEditor;
+    const normalized = normalizeCustomPolygons(oe.outer, oe.holes);
+    const b = ringBounds(normalized.outer);
+    const candidateHull: HullGeometry = {
+      ...state.mission.hull,
+      footprintPreset: 'custom_polygon',
+      customOutline: normalized.outer,
+      holes: normalized.holes,
+      length: Number(Math.max(3.0, Math.min(40.0, b.width)).toFixed(2)),
+      diameter: Number(Math.max(3.0, Math.min(40.0, b.depth)).toFixed(2)),
+    };
+    const res = get().requestHullChange(candidateHull);
+    if (res.ok) {
+      set((s) => ({
+        outlineEditor: { ...s.outlineEditor, active: false, draftPoints: [] },
+      }));
+    }
+    return res;
+  },
+
+  initResourcesPreset: (preset) => {
+    const state = get();
+    const resources =
+      preset === 'open_loop_table1'
+        ? createOpenLoopBaselineResources(state.mission.crewSize, state.mission.durationDays)
+        : createRegenerativeStudyResources(state.mission.crewSize, state.mission.durationDays);
+    const mission = sanitizeMissionConfig({ ...state.mission, resources });
+    const { report, stormStress } = recompute(mission, state.zones, state.weather);
+    set({
+      mission,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  updateResources: (partial) => {
+    const state = get();
+    const base =
+      state.mission.resources ??
+      createOpenLoopBaselineResources(state.mission.crewSize, state.mission.durationDays);
+    const nextRes: MissionResourcesConfig = {
+      ...base,
+      ...partial,
+      configured: partial.configured ?? true,
+    };
+    const mission = sanitizeMissionConfig({ ...state.mission, resources: nextRes });
+    const { report, stormStress } = recompute(mission, state.zones, state.weather);
+    set({
+      mission,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  clearResourcesConfig: () => {
+    const state = get();
+    const { resources: _omit, ...restMission } = state.mission;
+    const mission = sanitizeMissionConfig(restMission);
+    const { report, stormStress } = recompute(mission, state.zones, state.weather);
+    set({
+      mission,
+      report,
+      stormStress,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
+
+  addResupplyEvent: (ev) => {
+    const state = get();
+    const base =
+      state.mission.resources ??
+      createOpenLoopBaselineResources(state.mission.crewSize, state.mission.durationDays);
+    const newEv: ResupplyEvent = {
+      ...ev,
+      id: `rs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    };
+    get().updateResources({
+      resupplyEvents: [...(base.resupplyEvents ?? []), newEv],
+    });
+  },
+
+  removeResupplyEvent: (id) => {
+    const state = get();
+    if (!state.mission.resources) return;
+    get().updateResources({
+      resupplyEvents: (state.mission.resources.resupplyEvents ?? []).filter((e) => e.id !== id),
+    });
+  },
+
+  exportWorkspaceJson: () => {
+    const state = get();
+    return JSON.stringify(
+      {
+        schemaVersion: 2,
+        exportedAt: new Date().toISOString(),
+        activePresetId: state.activePresetId,
+        activeDeck: state.activeDeck,
+        mission: state.mission,
+        zones: state.zones,
+        customTemplates: state.customTemplates,
+      },
+      null,
+      2
+    );
+  },
+
+  importWorkspaceJson: (jsonText) => {
+    try {
+      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || !parsed.mission || !Array.isArray(parsed.zones)) {
+        return { ok: false, error: 'Invalid workspace JSON: missing mission or zones array.' };
+      }
+      const rawMission = parsed.mission as MissionConfig;
+      const hullCheck = validateHullEditInput(rawMission.hull);
+      if (!hullCheck.valid) {
+        return { ok: false, error: `Invalid imported hull geometry: ${hullCheck.errors.join(' ')}` };
+      }
+      const mission = sanitizeMissionConfig({ ...rawMission, hull: hullCheck.hull });
+      const zones = (parsed.zones as unknown[])
+        .map((z, idx) => sanitizeZoneNode(z, mission.hull, idx))
+        .filter((z): z is ZoneNode => z !== null);
+      const state = get();
+      const activeDeck = Math.max(
+        0,
+        Math.min(mission.hull.decks - 1, Math.round(Number(parsed.activeDeck ?? 0) || 0))
+      );
+      const { report, stormStress } = recompute(mission, zones, state.weather);
+      set({
+        mission,
+        zones,
+        activeDeck,
+        pendingHullPreview: null,
+        hullValidationError: null,
+        selectedZoneId: null,
+        highlightedZoneIds: [],
+        report,
+        stormStress,
+        past: pushHistory(state),
+        future: [],
+      });
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to parse JSON workspace file.',
+      };
+    }
   },
 
   addZone: (type, x, y) => {
@@ -799,7 +1482,12 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const sx = snapToGrid(x);
     const sy = snapToGrid(y);
     const zones = state.zones.map((z) =>
-      z.id === id ? clampZoneToHull({ ...z, x: sx, y: sy }, state.mission.hull) : z
+      z.id === id
+        ? clampZoneToHull({ ...z, x: sx, y: sy }, state.mission.hull, {
+            allowShrink: false,
+            respectLocked: true,
+          })
+        : z
     );
     const { report, stormStress } = recompute(state.mission, zones, state.weather);
     set({
@@ -827,7 +1515,8 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
           x: typeof x === 'number' ? snapToGrid(x) : z.x,
           y: typeof y === 'number' ? snapToGrid(y) : z.y,
         },
-        state.mission.hull
+        state.mission.hull,
+        { allowShrink: false, respectLocked: true }
       );
     });
     const { report, stormStress } = recompute(state.mission, zones, state.weather);
@@ -852,7 +1541,8 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
         width: Math.max(cat.minWidth, snapToGrid(width)),
         height: Math.max(cat.minHeight, snapToGrid(height)),
       },
-      state.mission.hull
+      state.mission.hull,
+      { allowShrink: false, respectLocked: true }
     );
     if (
       Math.abs(nextZone.x - target.x) < 0.001 &&
@@ -892,7 +1582,10 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const safeDeck = Math.max(0, Math.min(state.mission.hull.decks - 1, Math.round(targetDeck)));
     if (safeDeck === target.deck) return;
 
-    const candidateDirect = clampZoneToHull({ ...target, deck: safeDeck }, state.mission.hull);
+    const candidateDirect = clampZoneToHull({ ...target, deck: safeDeck }, state.mission.hull, {
+      allowShrink: false,
+      respectLocked: true,
+    });
     const deckPeers = state.zones.filter((z) => z.deck === safeDeck && z.id !== id);
     const overlapsOnTargetDeck = deckPeers.some(
       (other) => getRectOverlapArea(candidateDirect, other) > 0.01
@@ -909,7 +1602,8 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
           );
           return clampZoneToHull(
             { ...target, deck: safeDeck, x: openPos.x, y: openPos.y },
-            state.mission.hull
+            state.mission.hull,
+            { allowShrink: false, respectLocked: true }
           );
         })()
       : candidateDirect;

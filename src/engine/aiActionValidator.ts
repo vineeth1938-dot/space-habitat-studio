@@ -1,8 +1,12 @@
 import { z } from 'zod';
 import {
   AddableZoneType,
+  AiActionDecisionSummary,
   AiFinding,
+  AiHardConstraintCheck,
+  AiProposalCandidate,
   AiProposedAction,
+  AiUsageTelemetry,
   AiZoneChange,
   NaturalLanguageHabitatSpec,
   ValidatedAiAction,
@@ -11,25 +15,29 @@ import {
   EvaluationReport,
   LayoutSnapshot,
   MissionConfig,
+  ResourceAdequacyStatus,
   RuleViolation,
   ZoneNode,
   ZoneType,
 } from '../types/habitat';
+import { ENGINEERING_REFERENCES_BY_ID, NON_CERTIFICATION_NOTICE } from '../data/engineeringReferences';
 import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import {
   clampZoneToHull,
   getHullBounds,
   getRectOverlapArea,
+  getResolvedFootprint,
   isRectInsideHull,
   sanitizeMissionConfig,
   snapToGrid,
 } from './hullMath';
+import { GEOMETRY_LIMITS } from './polygonGeometry';
 import { evaluateHabitat } from './ruleEngine';
 import { applyTargetedRuleFix } from './targetedFix';
 import { autoOptimizeLayout } from './autoOptimize';
 
 export const NON_CERTIFICATION_DISCLAIMER =
-  'Design Evaluation Notice: Scores and AI recommendations are engineering heuristics informed by NASA-STD-3001 & HIDH guidelines—NOT formal NASA flight certification or human-rating approval.';
+  `${NON_CERTIFICATION_NOTICE} Scores and AI recommendations are modeled design heuristics informed by NASA-STD-3001 & HIDH references—not formal spaceflight certification.`;
 
 const ADDABLE_ZONE_TYPES: [AddableZoneType, ...AddableZoneType[]] = [
   'crew_quarters',
@@ -47,24 +55,24 @@ export const AiProposedActionSchema: z.ZodType<AiProposedAction> = z.discriminat
   z.object({
     type: z.literal('move_zone'),
     zoneId: z.string().min(1).max(80),
-    x: z.number().finite().min(0).max(30),
-    y: z.number().finite().min(0).max(20),
-    deck: z.number().int().min(0).max(2).optional(),
+    x: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM),
+    y: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM),
+    deck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1).optional(),
     reason: z.string().min(1).max(320),
   }),
   z.object({
     type: z.literal('resize_zone'),
     zoneId: z.string().min(1).max(80),
-    width: z.number().finite().min(0.75).max(12),
-    height: z.number().finite().min(0.75).max(12),
+    width: z.number().finite().min(0.75).max(16),
+    height: z.number().finite().min(0.75).max(16),
     reason: z.string().min(1).max(320),
   }),
   z.object({
     type: z.literal('move_zone_deck'),
     zoneId: z.string().min(1).max(80),
-    targetDeck: z.number().int().min(0).max(2),
-    x: z.number().finite().min(0).max(30).optional(),
-    y: z.number().finite().min(0).max(20).optional(),
+    targetDeck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1),
+    x: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM).optional(),
+    y: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM).optional(),
     reason: z.string().min(1).max(320),
   }),
   z.object({
@@ -76,9 +84,9 @@ export const AiProposedActionSchema: z.ZodType<AiProposedAction> = z.discriminat
   z.object({
     type: z.literal('add_zone'),
     zoneType: z.enum(ADDABLE_ZONE_TYPES),
-    deck: z.number().int().min(0).max(2).optional(),
-    x: z.number().finite().min(0).max(30).optional(),
-    y: z.number().finite().min(0).max(20).optional(),
+    deck: z.number().int().min(0).max(GEOMETRY_LIMITS.maxDecks - 1).optional(),
+    x: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM).optional(),
+    y: z.number().finite().min(0).max(GEOMETRY_LIMITS.maxSpanM).optional(),
     reason: z.string().min(1).max(320),
   }),
   z.object({
@@ -87,6 +95,195 @@ export const AiProposedActionSchema: z.ZodType<AiProposedAction> = z.discriminat
     reason: z.string().min(1).max(320),
   }),
 ]);
+
+function resourceSeverityRank(status: ResourceAdequacyStatus): number {
+  switch (status) {
+    case 'critical_shortfall':
+      return 3;
+    case 'incomplete':
+      return 2;
+    case 'deficit':
+      return 1;
+    case 'adequate':
+    case 'not_assessed':
+    default:
+      return 0;
+  }
+}
+
+export function verifyAiHardConstraints(
+  beforeMission: MissionConfig,
+  beforeZones: ZoneNode[],
+  afterMission: MissionConfig,
+  afterZones: ZoneNode[],
+  beforeReport: EvaluationReport,
+  afterReport: EvaluationReport,
+  requireZeroPreexistingOverlaps = false
+): {
+  passed: boolean;
+  checks: AiHardConstraintCheck[];
+  failureReasons: string[];
+} {
+  const checks: AiHardConstraintCheck[] = [];
+  const failureReasons: string[] = [];
+
+  // 1. Fixed mission requirements & outer hull invariance
+  const missionPreserved =
+    beforeMission.crewSize === afterMission.crewSize &&
+    beforeMission.durationDays === afterMission.durationDays &&
+    beforeMission.gravity === afterMission.gravity &&
+    JSON.stringify(beforeMission.hull) === JSON.stringify(afterMission.hull) &&
+    JSON.stringify(beforeMission.resources ?? null) === JSON.stringify(afterMission.resources ?? null);
+  checks.push({
+    name: 'Fixed Mission & Hull Invariance',
+    passed: missionPreserved,
+    detail: missionPreserved
+      ? 'Crew size, mission duration, gravity, inventories/resources, and outer hull remained unmodified.'
+      : 'Rejected attempt to alter fixed mission requirements, inventories, or outer hull.',
+  });
+  if (!missionPreserved) {
+    failureReasons.push('Optimization cannot modify fixed crew size, duration, resources, or hull boundary.');
+  }
+
+  // 2. Valid hull geometry & full-footprint containment (all zones inside usable polygon & valid decks)
+  const oobZones = afterZones.filter(
+    (z) =>
+      z.deck < 0 ||
+      z.deck >= afterMission.hull.decks ||
+      !isRectInsideHull(z.x, z.y, z.width, z.height, afterMission.hull)
+  );
+  const geomOk = afterReport.geometryValid && oobZones.length === 0;
+  checks.push({
+    name: 'Valid Hull & Full Containment',
+    passed: geomOk,
+    detail: geomOk
+      ? 'All modules lie completely within valid usable polygon boundaries and active decks.'
+      : `${oobZones.length} module(s) breach hull perimeter, concave notch, internal hole, or deck bounds.`,
+  });
+  if (!geomOk) {
+    failureReasons.push(
+      oobZones.length > 0
+        ? `Module(s) ${oobZones.map((z) => z.label).join(', ')} fall outside usable hull or cross excluded space.`
+        : 'Hull footprint geometry is invalid.'
+    );
+  }
+
+  // 3. Collision integrity (never introduce new overlaps; full proposals must have 0 overlaps)
+  const beforeOverlapSet = new Set<string>();
+  for (let i = 0; i < beforeZones.length; i++) {
+    for (let j = i + 1; j < beforeZones.length; j++) {
+      if (getRectOverlapArea(beforeZones[i], beforeZones[j]) > 0.02) {
+        const key = [beforeZones[i].id, beforeZones[j].id].sort().join('::');
+        beforeOverlapSet.add(key);
+      }
+    }
+  }
+  const newOverlaps: string[] = [];
+  let afterOverlapCount = 0;
+  for (let i = 0; i < afterZones.length; i++) {
+    for (let j = i + 1; j < afterZones.length; j++) {
+      if (getRectOverlapArea(afterZones[i], afterZones[j]) > 0.02) {
+        afterOverlapCount++;
+        const key = [afterZones[i].id, afterZones[j].id].sort().join('::');
+        if (!beforeOverlapSet.has(key)) {
+          newOverlaps.push(`${afterZones[i].label} ↔ ${afterZones[j].label}`);
+        }
+      }
+    }
+  }
+  const noOverlapsOk = requireZeroPreexistingOverlaps
+    ? afterOverlapCount === 0
+    : newOverlaps.length === 0;
+  checks.push({
+    name: 'Collision-Free Placement',
+    passed: noOverlapsOk,
+    detail: noOverlapsOk
+      ? 'Zero prohibited same-deck module overlaps introduced.'
+      : `Overlap violation: ${newOverlaps[0] ?? `${afterOverlapCount} colliding pair(s)`}.`,
+  });
+  if (!noOverlapsOk) {
+    failureReasons.push('Candidate introduces or fails to clear prohibited module overlaps.');
+  }
+
+  // 4. Emergency egress preservation
+  const hasAirlockAfter = afterZones.some((z) => z.type === 'airlock');
+  const hadAirlockBefore = beforeZones.some((z) => z.type === 'airlock');
+  const egressBroken =
+    (beforeReport.egress.overallReachable && !afterReport.egress.overallReachable) ||
+    (hadAirlockBefore && !hasAirlockAfter) ||
+    (beforeReport.egress.shelterReachable && !afterReport.egress.shelterReachable);
+  checks.push({
+    name: 'Emergency Egress Reachability',
+    passed: !egressBroken,
+    detail: !egressBroken
+      ? 'Emergency Airlock & Storm Shelter A* reachability preserved.'
+      : 'Action would block or sever emergency egress reachability.',
+  });
+  if (egressBroken) {
+    failureReasons.push('Candidate breaks reachable emergency egress to an Airlock or Storm Shelter.');
+  }
+
+  // 5. Locked-room preservation
+  const lockedPreserved = beforeZones
+    .filter((z) => z.locked)
+    .every((bz) => {
+      const az = afterZones.find((z) => z.id === bz.id);
+      return (
+        Boolean(az) &&
+        az!.deck === bz.deck &&
+        Math.abs(az!.x - bz.x) < 1e-3 &&
+        Math.abs(az!.y - bz.y) < 1e-3 &&
+        Math.abs(az!.width - bz.width) < 1e-3 &&
+        Math.abs(az!.height - bz.height) < 1e-3 &&
+        az!.rotation === bz.rotation
+      );
+    });
+  checks.push({
+    name: 'Locked Rooms Preserved',
+    passed: lockedPreserved,
+    detail: lockedPreserved
+      ? 'All locked modules remained pinned at their exact coordinates and dimensions.'
+      : 'Locked module was altered or removed.',
+  });
+  if (!lockedPreserved) {
+    failureReasons.push('Locked modules cannot be moved, resized, rotated, or deleted.');
+  }
+
+  // 6. Resource / ECLSS capacity non-regression
+  let resourceOk = true;
+  if (beforeReport.resources.assessed) {
+    const rankBefore = resourceSeverityRank(beforeReport.resources.status);
+    const rankAfter = resourceSeverityRank(afterReport.resources.status);
+    const durationDropped =
+      afterReport.resources.modeledSupportedDays + 1e-4 <
+      beforeReport.resources.modeledSupportedDays;
+    const lostEclssBay =
+      beforeZones.some((z) => z.type === 'eclss') &&
+      !afterZones.some((z) => z.type === 'eclss') &&
+      Boolean(beforeMission.resources?.co2RemovalCapacityKgPerDay);
+    if (rankAfter > rankBefore || durationDropped || lostEclssBay) {
+      resourceOk = false;
+    }
+  }
+  checks.push({
+    name: 'Resource & Life-Support Integrity',
+    passed: resourceOk,
+    detail: !beforeReport.resources.assessed
+      ? 'Explicit resources not assessed; no resource degradation introduced.'
+      : resourceOk
+        ? `Supported endurance (${afterReport.resources.modeledSupportedDays} d) and subsystem capacities maintained.`
+        : 'Candidate worsens life-support resource adequacy or removes required ECLSS bay.',
+  });
+  if (!resourceOk) {
+    failureReasons.push('Candidate introduces or worsens critical resource/ECLSS failures.');
+  }
+
+  return {
+    passed: failureReasons.length === 0,
+    checks,
+    failureReasons,
+  };
+}
 
 function findCollisionFreeSlotOnDeck(
   mission: MissionConfig,
@@ -100,12 +297,20 @@ function findCollisionFreeSlotOnDeck(
 ): { x: number; y: number } | null {
   const { hull } = mission;
   const bounds = getHullBounds(hull);
+  const preset = hull.footprintPreset ?? 'legacy_hull';
+  const uBounds = getResolvedFootprint(hull).usableBounds;
+  const startX = preset === 'legacy_hull' ? snapToGrid(bounds.wall + 0.25) : snapToGrid(uBounds.minX);
+  const endX = preset === 'legacy_hull' ? bounds.width - bounds.wall - width : uBounds.maxX - width;
+  const startY = preset === 'legacy_hull' ? snapToGrid(bounds.wall + 0.25) : snapToGrid(uBounds.minY);
+  const endY = preset === 'legacy_hull' ? bounds.depth - bounds.wall - height : uBounds.maxY - height;
+  const stepX = uBounds.width > 22 ? 0.5 : 0.25;
+  const stepY = uBounds.depth > 16 ? 0.5 : 0.25;
   const peers = existingZones.filter((z) => z.deck === deck && z.id !== excludeId);
   let best: { x: number; y: number } | null = null;
   let bestDist = Infinity;
 
-  for (let py = snapToGrid(bounds.wall + 0.25); py <= bounds.depth - bounds.wall - height + 1e-6; py += 0.25) {
-    for (let px = snapToGrid(bounds.wall + 0.25); px <= bounds.width - bounds.wall - width + 1e-6; px += 0.25) {
+  for (let py = startY; py <= endY + 0.01; py += stepY) {
+    for (let px = startX; px <= endX + 0.01; px += stepX) {
       const sx = snapToGrid(px);
       const sy = snapToGrid(py);
       if (!isRectInsideHull(sx, sy, width, height, hull)) continue;
@@ -193,7 +398,9 @@ export function validateAndSimulateAiAction(
     if (!target || target.severity === 'PASS') {
       return reject(`Violation '${action.violationId}' is not active or already compliant.`);
     }
-    const fixed = applyTargetedRuleFix(mission, zones, action.violationId, activeDeck);
+    const fixed = applyTargetedRuleFix(mission, zones, action.violationId, activeDeck, {
+      allowHullResize: false,
+    });
     nextMission = fixed.mission;
     nextZones = fixed.zones;
     actionSummary = fixed.actionTaken;
@@ -370,6 +577,21 @@ export function validateAndSimulateAiAction(
   }
 
   const afterReport = evaluateHabitat(nextMission, nextZones);
+  const hardCheck = verifyAiHardConstraints(
+    mission,
+    zones,
+    nextMission,
+    nextZones,
+    beforeReport,
+    afterReport
+  );
+  if (!hardCheck.passed) {
+    return reject(
+      `Hard constraint check rejected action (${hardCheck.failureReasons.join(' ')})`,
+      actionSummary || 'Rejected by hard constraint verification'
+    );
+  }
+
   const beforeIssues = beforeReport.criticalCount + beforeReport.warningCount;
   const afterIssues = afterReport.criticalCount + afterReport.warningCount;
 
@@ -605,6 +827,7 @@ export function buildHabitatEngineeringContext(
 ) {
   const mission = sanitizeMissionConfig(rawMission);
   const bounds = getHullBounds(mission.hull);
+  const resolved = getResolvedFootprint(mission.hull);
 
   const deckOccupancy = Array.from({ length: mission.hull.decks }, (_, d) => {
     const dz = zones.filter((z) => z.deck === d);
@@ -638,17 +861,26 @@ export function buildHabitatEngineeringContext(
     },
     hull: {
       type: mission.hull.type,
+      footprintPreset: mission.hull.footprintPreset ?? 'legacy_hull',
+      outerVertexCount: resolved.outer.length,
+      internalHoleCount: resolved.holes.length,
+      grossFootprintAreaM2: report.grossFootprintAreaM2,
+      usableFootprintAreaM2: report.usableFootprintAreaM2,
+      geometryValid: report.geometryValid,
+      geometryErrors: report.geometryErrors,
+      conceptualLayoutOnly: Boolean(report.conceptualLayoutNotice),
       diameterM: mission.hull.diameter,
       lengthM: mission.hull.length,
       decks: mission.hull.decks,
       deckHeightM: Number(bounds.deckHeight.toFixed(2)),
       wallThicknessM: bounds.wall,
-      usableBoundsX: `[${bounds.wall}, ${(bounds.width - bounds.wall).toFixed(2)}]`,
-      usableBoundsY: `[${bounds.wall}, ${(bounds.depth - bounds.wall).toFixed(2)}]`,
+      usableBoundsX: `[${resolved.usableBounds.minX.toFixed(2)}, ${resolved.usableBounds.maxX.toFixed(2)}]`,
+      usableBoundsY: `[${resolved.usableBounds.minY.toFixed(2)}, ${resolved.usableBounds.maxY.toFixed(2)}]`,
     },
     activeDeck: extra?.activeDeck ?? 0,
     deckOccupancy,
     metrics: {
+      modeledDesignScore: report.score,
       readinessScore: report.score,
       criticalCount: report.criticalCount,
       warningCount: report.warningCount,
@@ -658,6 +890,7 @@ export function buildHabitatEngineeringContext(
       requiredNhvPerCrewM3: report.requiredNhvPerCrewM3,
       estimatedMassKg: report.estimatedMassKg,
       estimatedLaunchCostM: report.estimatedLaunchCostM,
+      consumablesMassBasis: report.consumablesMassBasis,
       waterWallBonusGcm2: report.waterWall.shieldingBonusGcm2,
       doseSavedPct: report.waterWall.doseSavedPct,
       minCorridorLux: report.illuminance.minCorridorLux,
@@ -671,6 +904,21 @@ export function buildHabitatEngineeringContext(
         worstShelterTimeSec: report.egress.worstShelterTimeSec,
         bottleneckCount: report.egress.bottleneckPoints.length,
       },
+    },
+    resources: {
+      status: report.resources.status,
+      assessed: report.resources.assessed,
+      modeledSupportedDays: report.resources.modeledSupportedDays,
+      limitingSubsystem: report.resources.limitingSubsystem,
+      reservesMet: report.resources.reservesMet,
+      co2RemovalAdequate: report.resources.co2RemovalAdequate,
+      carriedConsumablesMassKg: report.resources.carriedConsumablesMassKg,
+      warnings: report.resources.warnings.map((w) => ({
+        severity: w.severity,
+        subsystem: w.subsystem,
+        title: w.title,
+        detail: w.detail,
+      })),
     },
     zones: zones.map((z) => {
       const cat = getZoneEffectiveCatalog(z);
@@ -839,4 +1087,171 @@ export function diffViolations(
   );
   const remainingViolations = afterViolations.filter((v) => v.severity !== 'PASS');
   return { resolvedViolations, remainingViolations };
+}
+
+/**
+ * Compares AI-seeded optimization against pure deterministic math optimization,
+ * enforcing hard constraints strictly above score deltas, and records exact
+ * accepted/rejected action decisions, resource effects, and source-backed vs AI-advice separation.
+ */
+export function buildHybridOptimizationProposal(
+  rawMission: MissionConfig,
+  rawZones: ZoneNode[],
+  proposedActions: unknown[],
+  activeDeck = 0,
+  meta?: {
+    id?: string;
+    strategySummary?: string;
+    reasons?: string[];
+    usage?: AiUsageTelemetry;
+  }
+): AiProposalCandidate {
+  const mission = sanitizeMissionConfig(rawMission);
+  const zones = structuredClone(rawZones);
+  const beforeReport = evaluateHabitat(mission, zones);
+
+  const batch = validateActionBatch(mission, zones, proposedActions, activeDeck);
+  const aiSeededOpt = autoOptimizeLayout(batch.finalMission, batch.finalZones, 42);
+  const baselineOpt = autoOptimizeLayout(mission, zones, 42);
+
+  const aiHardCheck = verifyAiHardConstraints(
+    mission,
+    zones,
+    batch.finalMission,
+    aiSeededOpt.zones,
+    beforeReport,
+    aiSeededOpt.afterReport,
+    true
+  );
+  const detHardCheck = verifyAiHardConstraints(
+    mission,
+    zones,
+    mission,
+    baselineOpt.zones,
+    beforeReport,
+    baselineOpt.afterReport,
+    true
+  );
+
+  // Higher score NEVER overrides failed hard constraints!
+  let useAiSeeded = false;
+  let optimizationWinner: 'ai_seeded' | 'deterministic_math' | 'tied' = 'deterministic_math';
+  if (aiHardCheck.passed && !detHardCheck.passed) {
+    useAiSeeded = true;
+    optimizationWinner = 'ai_seeded';
+  } else if (!aiHardCheck.passed && detHardCheck.passed) {
+    useAiSeeded = false;
+    optimizationWinner = 'deterministic_math';
+  } else if (aiSeededOpt.afterReport.score > baselineOpt.afterReport.score) {
+    useAiSeeded = true;
+    optimizationWinner = 'ai_seeded';
+  } else if (aiSeededOpt.afterReport.score < baselineOpt.afterReport.score) {
+    useAiSeeded = false;
+    optimizationWinner = 'deterministic_math';
+  } else if (aiSeededOpt.afterReport.criticalCount < baselineOpt.afterReport.criticalCount) {
+    useAiSeeded = true;
+    optimizationWinner = 'ai_seeded';
+  } else if (aiSeededOpt.afterReport.criticalCount > baselineOpt.afterReport.criticalCount) {
+    useAiSeeded = false;
+    optimizationWinner = 'deterministic_math';
+  } else {
+    useAiSeeded = batch.validatedActions.length > 0;
+    optimizationWinner = batch.validatedActions.length > 0 ? 'tied' : 'deterministic_math';
+  }
+
+  let chosenZones = useAiSeeded ? aiSeededOpt.zones : baselineOpt.zones;
+  let chosenReport = useAiSeeded ? aiSeededOpt.afterReport : baselineOpt.afterReport;
+  let chosenMission = useAiSeeded ? batch.finalMission : mission;
+  let chosenHardCheck = useAiSeeded ? aiHardCheck : detHardCheck;
+
+  // Fallback safely to original layout if neither candidate clears hard constraints
+  if (!chosenHardCheck.passed) {
+    chosenZones = zones;
+    chosenReport = beforeReport;
+    chosenMission = mission;
+    chosenHardCheck = verifyAiHardConstraints(
+      mission,
+      zones,
+      mission,
+      zones,
+      beforeReport,
+      beforeReport,
+      false
+    );
+  }
+
+  const reasonMap = new Map<string, string>();
+  for (const va of batch.validatedActions) {
+    if ('zoneId' in va.action && va.action.zoneId) {
+      reasonMap.set(va.action.zoneId, va.action.reason);
+    }
+  }
+
+  const changes = computeZoneChangesDiff(zones, chosenZones, reasonMap);
+  const { resolvedViolations, remainingViolations } = diffViolations(
+    beforeReport.violations,
+    chosenReport.violations
+  );
+
+  const acceptedActions: AiActionDecisionSummary[] = batch.validatedActions.map((va) => ({
+    actionSummary: va.actionSummary,
+    reason: va.action.reason,
+    scoreDelta: va.scoreDelta,
+  }));
+  const rejectedActions: AiActionDecisionSummary[] = batch.rejectedActions.map((ra) => ({
+    actionSummary: ra.actionSummary,
+    reason: ra.action.reason,
+    rejectionReason: ra.rejectionReason ?? 'Rejected by deterministic geometry/hard-constraint validator.',
+  }));
+
+  const resourceImpactSummary = !beforeReport.resources.assessed
+    ? 'Resource endurance is Not Assessed on this layout (no explicit inventory/equipment configuration).'
+    : `Supported endurance: ${beforeReport.resources.modeledSupportedDays}d → ${chosenReport.resources.modeledSupportedDays}d (Status: ${chosenReport.resources.status}; Limiting: ${chosenReport.resources.limitingSubsystem}). Layout changes do not modify configured consumables or hardware capacities.`;
+
+  const sourceBackedNotes = [
+    `${ENGINEERING_REFERENCES_BY_ID['nasa-std-3001-vol2']?.title}: Sleep noise ≤50 dBA, hygiene bio-isolation ≥3.0m, 0.25m A* egress corridors, lighting ≥108 lux.`,
+    `${ENGINEERING_REFERENCES_BY_ID['ntrs-20160005782-table1']?.title}: Metabolic consumption rates kept separate from spatial layout readiness score.`,
+  ];
+
+  const aiAdviceNotes =
+    meta?.reasons && meta.reasons.length > 0
+      ? meta.reasons
+      : meta?.strategySummary
+        ? [meta.strategySummary]
+        : [];
+
+  return {
+    id: meta?.id ?? `ai-opt-${Date.now().toString(36)}`,
+    title: 'Adaption AI + Deterministic Math Optimization',
+    strategySummary:
+      meta?.strategySummary ||
+      'Evaluated AI-seeded proposals side-by-side against pure deterministic optimization under hard geometric and resource constraints.',
+    beforeMission: mission,
+    beforeZones: zones,
+    beforeReport,
+    afterMission: chosenMission,
+    afterZones: chosenZones,
+    afterReport: chosenReport,
+    changes,
+    reasons: aiAdviceNotes.length > 0 ? aiAdviceNotes : ['Deterministic layout optimization'],
+    resolvedViolations,
+    remainingViolations,
+    aiGuidedActionsApplied: batch.validatedActions.length,
+    aiGuidedActionsRejected: batch.rejectedActions.length,
+    deterministicBaseline: {
+      score: baselineOpt.afterReport.score,
+      criticalCount: baselineOpt.afterReport.criticalCount,
+      warningCount: baselineOpt.afterReport.warningCount,
+      worstEgressM: baselineOpt.afterReport.egress.worstCaseDistanceM,
+    },
+    optimizationWinner,
+    acceptedActions,
+    rejectedActions,
+    hardConstraintChecks: chosenHardCheck.checks,
+    resourceImpactSummary,
+    sourceBackedNotes,
+    aiAdviceNotes,
+    ...(meta?.usage ? { usage: meta.usage } : {}),
+    disclaimer: NON_CERTIFICATION_DISCLAIMER,
+  };
 }

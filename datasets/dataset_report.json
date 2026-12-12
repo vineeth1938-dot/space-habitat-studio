@@ -1,5 +1,5 @@
 {
-  "generatedAtUtc": "2026-12-11T16:50:24.485Z",
+  "generatedAtUtc": "2026-12-11T17:21:01.489Z",
   "uniqueScenarios": 403,
   "duplicatesDropped": 27,
   "trainEvalScenarioOverlapCount": 0,
@@ -9,6 +9,12 @@
     "sftTrain": 1384,
     "sftEval": 228,
     "meetsAutoScientistMin1000Rows": true
+  },
+  "actionValidationSummary": {
+    "totalActionsChecked": 1334,
+    "validActions": 1334,
+    "invalidActions": 0,
+    "validityRatePct": 100
   },
   "distributions": {
     "byTaskType": {
@@ -34,7 +40,7 @@
     }
   },
   "verifiedSources": [
-    "NASA-STD-3001 Vol 2 Rev C/D [V2 6078/6079] Acoustics",
+    "NASA-STD-3001 Vol 2 Rev C/D [V2 6078/6079] Acoustics (NC-40 sleep curve; studio heuristic ≤50 dBA continuous)",
     "NASA-STD-3001 Vol 2 [V2 6095] Radiation & TransHab Water-Wall",
     "NASA-STD-3001 Vol 2 §6.2 CO2 IMV Ventilation",
     "NASA-STD-3001 Vol 2 §7.4 Bio-Contamination Separation (≥3.0m)",
