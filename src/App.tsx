@@ -23,11 +23,13 @@ export const App: React.FC = () => {
     setMobileDrawer,
     runAutoOptimize,
     fetchLiveWeather,
+    refreshAiStatus,
   } = useHabitatStore();
 
   useEffect(() => {
     void fetchLiveWeather();
-  }, [fetchLiveWeather]);
+    void refreshAiStatus();
+  }, [fetchLiveWeather, refreshAiStatus]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

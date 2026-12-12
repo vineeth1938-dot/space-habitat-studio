@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bot,
   Camera,
   Check,
   Columns2,
@@ -32,6 +33,9 @@ export const TopBar: React.FC = () => {
     snapshots,
     stormStress,
     judgeTourActive,
+    rightPanelTab,
+    rightSidebarCollapsed,
+    aiStatus,
     loadPreset,
     setActiveView,
     setViewportMode,
@@ -43,6 +47,9 @@ export const TopBar: React.FC = () => {
     saveSnapshot,
     startDrill,
     endDrill,
+    setRightPanelTab,
+    toggleRightSidebar,
+    setMobileDrawer,
   } = useHabitatStore();
 
   const [savedToast, setSavedToast] = useState(false);
@@ -295,6 +302,40 @@ export const TopBar: React.FC = () => {
         >
           <PlayCircle className="w-3.5 h-3.5" />
           <span className="hidden xl:inline">Demo Tour</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveView('studio');
+            const openingCopilot =
+              rightPanelTab !== 'copilot' || rightSidebarCollapsed || activeView !== 'studio';
+            setRightPanelTab(openingCopilot ? 'copilot' : 'audit');
+            if (openingCopilot && rightSidebarCollapsed) {
+              toggleRightSidebar();
+            }
+            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+              setMobileDrawer('right');
+            }
+          }}
+          className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+            activeView === 'studio' && rightPanelTab === 'copilot' && !rightSidebarCollapsed
+              ? 'bg-sky-600 text-white border-sky-700'
+              : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
+          }`}
+          title="Open Adaption AI Habitat Copilot"
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              aiStatus?.adaptionReachable
+                ? 'bg-emerald-400'
+                : aiStatus?.adaptionConfigured
+                  ? 'bg-sky-400'
+                  : 'bg-amber-400'
+            }`}
+          />
+          <Bot className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">AI Copilot</span>
         </button>
 
         <button

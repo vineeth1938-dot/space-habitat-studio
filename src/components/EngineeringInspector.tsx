@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { RuleCategory, Severity } from '../types/habitat';
 import { useHabitatStore } from '../store/habitatStore';
+import { AiCopilotPanel } from './AiCopilotPanel';
 
 interface EngineeringInspectorProps {
   isMobileDrawer?: boolean;
@@ -40,7 +42,10 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
     lastOptimization,
     lastRuleFix,
     rightSidebarCollapsed,
+    rightPanelTab,
+    aiStatus,
     toggleRightSidebar,
+    setRightPanelTab,
     highlightZones,
     runAutoOptimize,
     revertOptimization,
@@ -186,59 +191,114 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
   return (
     <aside
       className={`${
-        isMobileDrawer ? 'w-80 max-w-[90vw] bg-white' : 'w-[260px] frosted-bar'
+        isMobileDrawer
+          ? 'w-80 max-w-[90vw] bg-white'
+          : rightPanelTab === 'copilot'
+            ? 'w-[348px] frosted-bar transition-[width] duration-150'
+            : 'w-[260px] frosted-bar transition-[width] duration-150'
       } shrink-0 border-l border-[var(--border-subtle)] flex flex-col h-full overflow-hidden select-none z-10`}
     >
-      {/* Header: Crisp "100 / 100 Flight Ready" + Auto-Optimize */}
-      <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-1.5 min-w-0">
-              <span className="text-xl font-bold font-mono-telemetry text-[var(--text-primary)] leading-none">
-                {score}
-              </span>
-              <span className="text-xs font-mono-telemetry text-[var(--text-muted)]">/ 100</span>
-              <span
-                className={`ml-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold truncate ${readiness.cls}`}
-              >
-                {readiness.label}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 mt-1 text-[10px] font-mono-telemetry text-[var(--text-muted)]">
-              <span className={report.criticalCount > 0 ? 'text-rose-700 font-semibold' : ''}>
-                {report.criticalCount} Crit
-              </span>
-              <span>•</span>
-              <span className={report.warningCount > 0 ? 'text-amber-700 font-semibold' : ''}>
-                {report.warningCount} Warn
-              </span>
-              <span>•</span>
-              <span className="text-emerald-700">{report.passCount} Pass</span>
-              <span>• {report.computeTimeMs}ms</span>
-            </div>
-          </div>
-
-          {isMobileDrawer ? (
-            <button
-              type="button"
-              aria-label="Close Inspector"
-              onClick={() => setMobileDrawer('none')}
-              className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              aria-label="Collapse Inspector"
-              title="Collapse Panel"
-              onClick={toggleRightSidebar}
-              className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shrink-0"
-            >
-              <PanelRightClose className="w-3.5 h-3.5" />
-            </button>
-          )}
+      {/* Top Panel Mode Switcher: Audit Checklist | AI Copilot */}
+      <div className="px-2 pt-2 pb-1.5 border-b border-[var(--border-subtle)] bg-white/75 flex items-center gap-1.5">
+        <div
+          role="tablist"
+          aria-label="Inspector Mode"
+          className="flex-1 grid grid-cols-2 bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-lg p-0.5 gap-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={rightPanelTab === 'audit'}
+            onClick={() => setRightPanelTab('audit')}
+            className={`py-1 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+              rightPanelTab === 'audit'
+                ? 'bg-white text-[var(--text-primary)] shadow-xs font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <FileCheck2 className="w-3 h-3 text-sky-700" />
+            <span>Audit</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={rightPanelTab === 'copilot'}
+            onClick={() => setRightPanelTab('copilot')}
+            className={`py-1 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+              rightPanelTab === 'copilot'
+                ? 'bg-sky-600 text-white shadow-xs font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                aiStatus?.adaptionReachable
+                  ? 'bg-emerald-400'
+                  : aiStatus?.adaptionConfigured
+                    ? 'bg-sky-300'
+                    : 'bg-amber-400'
+              }`}
+            />
+            <Bot className="w-3 h-3" />
+            <span>AI Copilot</span>
+          </button>
         </div>
+
+        {isMobileDrawer ? (
+          <button
+            type="button"
+            aria-label="Close Inspector"
+            onClick={() => setMobileDrawer('none')}
+            className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Collapse Inspector"
+            title="Collapse Panel"
+            onClick={toggleRightSidebar}
+            className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer shrink-0"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {rightPanelTab === 'copilot' ? (
+        <AiCopilotPanel />
+      ) : (
+        <>
+          {/* Header: Crisp "100 / 100 Flight Ready" + Auto-Optimize */}
+          <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="text-xl font-bold font-mono-telemetry text-[var(--text-primary)] leading-none">
+                    {score}
+                  </span>
+                  <span className="text-xs font-mono-telemetry text-[var(--text-muted)]">/ 100</span>
+                  <span
+                    className={`ml-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold truncate ${readiness.cls}`}
+                  >
+                    {readiness.label}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 mt-1 text-[10px] font-mono-telemetry text-[var(--text-muted)]">
+                  <span className={report.criticalCount > 0 ? 'text-rose-700 font-semibold' : ''}>
+                    {report.criticalCount} Crit
+                  </span>
+                  <span>•</span>
+                  <span className={report.warningCount > 0 ? 'text-amber-700 font-semibold' : ''}>
+                    {report.warningCount} Warn
+                  </span>
+                  <span>•</span>
+                  <span className="text-emerald-700">{report.passCount} Pass</span>
+                  <span>• {report.computeTimeMs}ms</span>
+                </div>
+              </div>
+            </div>
 
         <button
           type="button"
@@ -602,6 +662,8 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
           );
         })}
       </div>
+        </>
+      )}
     </aside>
   );
 };
