@@ -6,8 +6,16 @@ import {
   HullGeometry,
   ZoneNode,
 } from '../types/habitat';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
-import { getHullBounds, isPointInsideHull } from './hullMath';
+import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
+import { getHullBounds, getVerticalTransferShaft, isPointInsideHull } from './hullMath';
+
+export interface SealedHazardRect {
+  deck: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export const EGRESS_GRID_RES = 0.25; // meters per grid cell
 const TRANSIT_SPEED_M_S = 0.85;
@@ -21,7 +29,11 @@ export interface GridData {
   zoneMap: Int16Array;
 }
 
-export function buildDeckGrid(hull: HullGeometry, deckZones: ZoneNode[]): GridData {
+export function buildDeckGrid(
+  hull: HullGeometry,
+  deckZones: ZoneNode[],
+  sealedRects: SealedHazardRect[] = []
+): GridData {
   const { width, depth } = getHullBounds(hull);
   const cols = Math.max(4, Math.ceil(width / EGRESS_GRID_RES));
   const rows = Math.max(4, Math.ceil(depth / EGRESS_GRID_RES));
@@ -53,6 +65,18 @@ export function buildDeckGrid(hull: HullGeometry, deckZones: ZoneNode[]): GridDa
         const idx = r * cols + c;
         blocked[idx] = 1;
         zoneMap[idx] = zi;
+      }
+    }
+  }
+
+  for (const hz of sealedRects) {
+    const c0 = Math.max(0, Math.floor(hz.x / EGRESS_GRID_RES));
+    const c1 = Math.min(cols - 1, Math.floor((hz.x + hz.width - 0.001) / EGRESS_GRID_RES));
+    const r0 = Math.max(0, Math.floor(hz.y / EGRESS_GRID_RES));
+    const r1 = Math.min(rows - 1, Math.floor((hz.y + hz.height - 0.001) / EGRESS_GRID_RES));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        blocked[r * cols + c] = 1;
       }
     }
   }
@@ -376,15 +400,20 @@ export function cellsToPoints(
  * to the nearest Airlock / Egress Hatch and to the nearest Radiation Storm Shelter.
  * All returned distances & times are guaranteed finite numbers (0 if unreachable).
  */
-export function evaluateEgressAStar(hull: HullGeometry, zones: ZoneNode[]): EgressResult {
+export function evaluateEgressAStar(
+  hull: HullGeometry,
+  zones: ZoneNode[],
+  sealedRects: SealedHazardRect[] = []
+): EgressResult {
   const airlocks = zones.filter((z) => z.type === 'airlock');
   const shelters = zones.filter((z) => z.type === 'storm_shelter');
-  const occupiedZones = zones.filter((z) => ZONE_CATALOG[z.type]?.isOccupied);
+  const occupiedZones = zones.filter((z) => getZoneEffectiveCatalog(z).isOccupied);
 
   const deckGrids = new Map<number, GridData>();
   for (let d = 0; d < Math.max(1, hull.decks); d++) {
     const dz = zones.filter((z) => z.deck === d);
-    deckGrids.set(d, buildDeckGrid(hull, dz));
+    const deckHazards = sealedRects.filter((h) => h.deck === d);
+    deckGrids.set(d, buildDeckGrid(hull, dz, deckHazards));
   }
 
   const airlockPaths: EgressPath[] = [];
@@ -462,12 +491,12 @@ export function evaluateEgressAStar(hull: HullGeometry, zones: ZoneNode[]): Egre
 
     if (!bestPath && sameDeckTargets.length === 0 && targets.length > 0) {
       const target = targets[0];
-      const { width, depth } = getHullBounds(hull);
-      const shaftC = Math.floor(width / 2 / EGRESS_GRID_RES);
-      const shaftR = Math.floor(depth / 2 / EGRESS_GRID_RES);
+      const shaft = getVerticalTransferShaft(hull);
+      const shaftC = Math.floor(shaft.x / EGRESS_GRID_RES);
+      const shaftR = Math.floor(shaft.y / EGRESS_GRID_RES);
       const shaftGoals: number[] = [];
-      for (let dr = -2; dr <= 2; dr++) {
-        for (let dc = -2; dc <= 2; dc++) {
+      for (let dr = -3; dr <= 3; dr++) {
+        for (let dc = -3; dc <= 3; dc++) {
           const rr = shaftR + dr;
           const cc = shaftC + dc;
           if (rr >= 0 && rr < grid.rows && cc >= 0 && cc < grid.cols) {
@@ -492,10 +521,10 @@ export function evaluateEgressAStar(hull: HullGeometry, zones: ZoneNode[]): Egre
           transitTimeSec: Number((totalDist / TRANSIT_SPEED_M_S).toFixed(1)),
           points: cellsToPoints(res.pathCells, grid.cols, from, {
             ...target,
-            x: width / 2 - 0.5,
-            y: depth / 2 - 0.5,
-            width: 1,
-            height: 1,
+            x: shaft.x - 0.35,
+            y: shaft.y - 0.35,
+            width: 0.7,
+            height: 0.7,
           }),
           minClearanceM: res.minCorridorWidthM,
         };
@@ -601,9 +630,10 @@ export function snapPointToWalkableFloor(
   hull: HullGeometry,
   deckZones: ZoneNode[],
   x: number,
-  y: number
+  y: number,
+  sealedRects: SealedHazardRect[] = []
 ): EgressPoint | null {
-  const grid = buildDeckGrid(hull, deckZones);
+  const grid = buildDeckGrid(hull, deckZones, sealedRects);
   const idx = findNearestUnblockedCell(grid, x, y);
   if (idx === -1) return null;
   const r = Math.floor(idx / grid.cols);
@@ -616,15 +646,16 @@ export function snapPointToWalkableFloor(
 
 /**
  * Obstacle-avoiding A* pathfinder between custom Point A (Start) and Point B (Destination)
- * on a deck's walkable floor.
+ * on a deck's walkable floor (including sealed Micrometeorite Hull Breach hazards).
  */
 export function computePointToPointAStar(
   hull: HullGeometry,
   deckZones: ZoneNode[],
   startPt: EgressPoint,
-  endPt: EgressPoint
+  endPt: EgressPoint,
+  sealedRects: SealedHazardRect[] = []
 ): { reachable: boolean; points: EgressPoint[]; distanceM: number } {
-  const grid = buildDeckGrid(hull, deckZones);
+  const grid = buildDeckGrid(hull, deckZones, sealedRects);
   const sIdx = findNearestUnblockedCell(grid, startPt.x, startPt.y);
   const gIdx = findNearestUnblockedCell(grid, endPt.x, endPt.y);
 

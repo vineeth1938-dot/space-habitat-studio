@@ -10,13 +10,15 @@ import {
   WaterWallBonus,
   ZoneNode,
 } from '../types/habitat';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
 import {
   computeHullMetrics,
   getDistance3D,
   getEdgeDistance2D,
+  getHorizontalFootprintOverlapArea,
   getHullBounds,
   getRectOverlapArea,
+  getVerticalTransferShaft,
   isRectInsideHull,
   sanitizeMissionConfig,
 } from './hullMath';
@@ -26,7 +28,13 @@ import {
   evaluateEgressAStar,
   getZoneDoorCells,
   runAStarMultiSourceTarget,
+  SealedHazardRect,
 } from './egressAStar';
+
+export interface EvaluateHabitatOptions {
+  sealedRects?: SealedHazardRect[];
+  eclssFanFailure?: boolean;
+}
 
 export const SLEEP_NOISE_LIMIT_DBA = 50;
 export const HYGIENE_MIN_SEPARATION_M = 3.0;
@@ -53,7 +61,12 @@ function evaluateWaterWallShielding(zones: ZoneNode[]): WaterWallBonus {
   const coreTargets = zones.filter(
     (z) => z.type === 'storm_shelter' || z.type === 'crew_quarters'
   );
-  const massShields = zones.filter((z) => z.type === 'stowage' || z.type === 'eclss');
+  const massShields = zones.filter(
+    (z) =>
+      z.type === 'stowage' ||
+      z.type === 'eclss' ||
+      (z.type === 'custom' && getZoneEffectiveCatalog(z).isWaterMassShield)
+  );
 
   if (coreTargets.length === 0 || massShields.length === 0) {
     return {
@@ -114,18 +127,23 @@ function evaluateWaterWallShielding(zones: ZoneNode[]): WaterWallBonus {
  */
 function evaluateVentilationAirflow(
   mission: MissionConfig,
-  zones: ZoneNode[]
+  zones: ZoneNode[],
+  options?: EvaluateHabitatOptions
 ): { links: AirflowLink[]; stagnantZoneIds: string[] } {
   const { hull } = mission;
   const eclssZones = zones.filter((z) => z.type === 'eclss');
-  const occupiedZones = zones.filter((z) => ZONE_CATALOG[z.type]?.isOccupied);
+  const occupiedZones = zones.filter((z) => getZoneEffectiveCatalog(z).isOccupied);
+  const fanFailed = Boolean(options?.eclssFanFailure);
+  const maxDuctM = fanFailed ? 3.2 : CO2_MAX_DUCT_DISTANCE_M;
+  const shaft = getVerticalTransferShaft(hull);
 
   const links: AirflowLink[] = [];
   const stagnantSet = new Set<string>();
 
   for (let d = 0; d < Math.max(1, hull.decks); d++) {
     const deckZones = zones.filter((z) => z.deck === d);
-    const grid = buildDeckGrid(hull, deckZones);
+    const deckHazards = (options?.sealedRects ?? []).filter((h) => h.deck === d);
+    const grid = buildDeckGrid(hull, deckZones, deckHazards);
     const deckEclss = eclssZones.filter((e) => e.deck === d);
     const fallbackEclss = deckEclss[0] ?? eclssZones[0] ?? null;
 
@@ -134,7 +152,7 @@ function evaluateVentilationAirflow(
       const openDoorCells = occDoors.length;
 
       if (!fallbackEclss) {
-        if (occ.type === 'crew_quarters') stagnantSet.add(occ.id);
+        if (occ.type === 'crew_quarters' || fanFailed) stagnantSet.add(occ.id);
         continue;
       }
 
@@ -144,11 +162,9 @@ function evaluateVentilationAirflow(
         const distM = aStar.found
           ? aStar.distanceM
           : Number((getEdgeDistance2D(fallbackEclss, occ) + 2.0).toFixed(2));
-        // Stagnant CO2 pocket if Crew Quarters is boxed into a dead-end (<=3 open 0.25m door cells)
-        // OR IMV duct/corridor distance exceeds 8.0m without local air revitalization
         const stagnantRisk =
-          occ.type === 'crew_quarters' &&
-          (!aStar.found || openDoorCells <= 3 || distM > CO2_MAX_DUCT_DISTANCE_M);
+          (occ.type === 'crew_quarters' || fanFailed) &&
+          (!aStar.found || openDoorCells <= (fanFailed ? 5 : 3) || distM > maxDuctM);
 
         if (stagnantRisk) stagnantSet.add(occ.id);
 
@@ -174,10 +190,10 @@ function evaluateVentilationAirflow(
               ],
         });
       } else {
-        // Cross-deck IMV jumper ducting (+3.5m equivalent resistance)
         const distM = Number((getDistance3D(fallbackEclss, occ, 2.4) + 2.0).toFixed(2));
         const stagnantRisk =
-          occ.type === 'crew_quarters' && (openDoorCells <= 3 || distM > CO2_MAX_DUCT_DISTANCE_M + 1.5);
+          (occ.type === 'crew_quarters' || fanFailed) &&
+          (openDoorCells <= (fanFailed ? 5 : 3) || distM > maxDuctM + 1.5);
         if (stagnantRisk) stagnantSet.add(occ.id);
 
         links.push({
@@ -189,7 +205,7 @@ function evaluateVentilationAirflow(
           openDoorCells,
           stagnantRisk,
           points: [
-            { x: Number((hull.length / 2).toFixed(2)), y: Number((hull.diameter / 2).toFixed(2)) },
+            { x: shaft.x, y: shaft.y },
             {
               x: Number((occ.x + occ.width / 2).toFixed(2)),
               y: Number((occ.y + occ.height / 2).toFixed(2)),
@@ -208,7 +224,12 @@ function evaluateVentilationAirflow(
  */
 function evaluateIlluminance(zones: ZoneNode[]): IlluminanceReport {
   const sleepZones = zones.filter((z) => z.type === 'crew_quarters');
-  const brightZones = zones.filter((z) => z.type === 'galley' || z.type === 'medical');
+  const brightZones = zones.filter(
+    (z) =>
+      z.type === 'galley' ||
+      z.type === 'medical' ||
+      (z.type === 'custom' && getZoneEffectiveCatalog(z).illuminanceLux >= 320)
+  );
   const stowageZones = zones.filter((z) => z.type === 'stowage');
 
   const lightSpillSet = new Set<string>();
@@ -222,7 +243,7 @@ function evaluateIlluminance(zones: ZoneNode[]): IlluminanceReport {
   }
 
   // Check if any stowage module is isolated (>6.5m from all bright/occupied lit bays -> <108 lux)
-  const litBays = zones.filter((z) => ZONE_CATALOG[z.type]?.illuminanceLux >= 180);
+  const litBays = zones.filter((z) => getZoneEffectiveCatalog(z).illuminanceLux >= 180);
   const underlitIds: string[] = [];
   let minCorridorLux = zones.length === 0 ? 0 : 145;
 
@@ -253,7 +274,11 @@ function evaluateIlluminance(zones: ZoneNode[]): IlluminanceReport {
  * Deterministic NASA-STD-3001 & Historical Aerospace Heritage Rule Engine.
  * Executes synchronously in <16ms on every layout or mission change.
  */
-export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): EvaluationReport {
+export function evaluateHabitat(
+  rawMission: MissionConfig,
+  zones: ZoneNode[],
+  options?: EvaluateHabitatOptions
+): EvaluationReport {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const mission = sanitizeMissionConfig(rawMission);
   const { hull } = mission;
@@ -379,13 +404,13 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
     });
   }
 
-  // 3. Acoustic Isolation & Sleep Fatigue (NASA-STD-3001 Vol 2, Sec 6.6)
-  const sleepZones = zones.filter((z) => ZONE_CATALOG[z.type]?.isQuietZone);
-  const noisyZones = zones.filter((z) => ZONE_CATALOG[z.type]?.noiseEmitDba >= 60);
+  // 3. Acoustic Isolation & Sleep Fatigue + Inter-Deck Structure-Borne Acoustic Check (NASA-STD-3001 Vol 2, Sec 6.6)
+  const sleepZones = zones.filter((z) => getZoneEffectiveCatalog(z).isQuietZone);
+  const noisyZones = zones.filter((z) => getZoneEffectiveCatalog(z).noiseEmitDba >= 60);
 
   let acousticViolationCount = 0;
   for (const src of noisyZones) {
-    const srcDba = ZONE_CATALOG[src.type].noiseEmitDba;
+    const srcDba = getZoneEffectiveCatalog(src).noiseEmitDba;
     for (const tgt of sleepZones) {
       const dist = getDistance3D(src, tgt, deckHeight);
       const dEff = Math.max(0.8, dist + 0.5);
@@ -425,6 +450,32 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
           recommendation: `Move ${tgt.label} at least ${reqDist} away from ${src.label}, place an acoustic Stowage/Shelter buffer between them, or separate them across decks.`,
         });
       }
+
+      // Multi-Deck Inter-Deck Structure-Borne Acoustic Coupling Check (Adjacent Deck Vertical Footprint Overlap)
+      const isVibrationSource =
+        src.type === 'exercise' || src.type === 'eclss' || (src.type === 'custom' && srcDba >= 62);
+      if (isVibrationSource && Math.abs(src.deck - tgt.deck) === 1) {
+        const vertOverlapM2 = getHorizontalFootprintOverlapArea(src, tgt);
+        if (vertOverlapM2 > 0.15) {
+          acousticViolationCount++;
+          const isHighImpact = src.type === 'exercise' || srcDba >= 70;
+          penalty += isHighImpact ? 10 : 6;
+          const relWord = src.deck > tgt.deck ? 'directly above' : 'directly below';
+          violations.push({
+            id: `interdeck-acoustic-${src.id}-${tgt.id}`,
+            ruleCode: 'NASA-STD-3001-V2-6.6-ID',
+            category: 'ACOUSTIC',
+            severity: isHighImpact ? 'CRITICAL' : 'WARNING',
+            title: `Inter-Deck Vibration: ${src.label} ${relWord} ${tgt.label}`,
+            detail: `${src.label} (Deck ${src.deck + 1}, ${srcDba} dBA) overlaps ${vertOverlapM2.toFixed(1)}m² vertically with ${tgt.label} (Deck ${tgt.deck + 1}), transmitting structure-borne vibration through deck stringers.`,
+            metric: `${vertOverlapM2.toFixed(1)}m² vertical`,
+            requiredThreshold: '0.0 m² vertical overlap over/under Sleep',
+            measuredValue: `${vertOverlapM2.toFixed(1)} m² overlap (D${src.deck + 1}↕D${tgt.deck + 1})`,
+            affectedZoneIds: [src.id, tgt.id],
+            recommendation: `Stagger ${src.label} horizontally on Deck ${src.deck + 1} so it no longer sits ${relWord} ${tgt.label}.`,
+          });
+        }
+      }
     }
   }
 
@@ -449,8 +500,8 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
   }
 
   // 4. Hygiene-to-Galley / Medical Contamination Separation
-  const hygieneZones = zones.filter((z) => ZONE_CATALOG[z.type]?.isContaminationSource);
-  const sensitiveZones = zones.filter((z) => ZONE_CATALOG[z.type]?.isContaminationSensitive);
+  const hygieneZones = zones.filter((z) => getZoneEffectiveCatalog(z).isContaminationSource);
+  const sensitiveZones = zones.filter((z) => getZoneEffectiveCatalog(z).isContaminationSensitive);
 
   let contamViolationCount = 0;
   for (const hyg of hygieneZones) {
@@ -638,7 +689,7 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
   }
 
   // 6. A* Emergency Egress Pathfinding
-  const egress = evaluateEgressAStar(hull, zones);
+  const egress = evaluateEgressAStar(hull, zones, options?.sealedRects ?? []);
 
   const blockedAirlock = egress.airlockPaths.filter((p) => !p.reachable);
   if (airlockZones.length > 0 && blockedAirlock.length > 0) {
@@ -720,7 +771,7 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
   // 7. ISS & Skylab Local-Vertical Orientation Check (NASA-STD-3001 [V2 8011])
   const orientationConflicts: OrientationConflict[] = [];
   if (mission.gravity === '0g') {
-    const occupied = zones.filter((z) => ZONE_CATALOG[z.type]?.isOccupied);
+    const occupied = zones.filter((z) => getZoneEffectiveCatalog(z).isOccupied);
     for (let i = 0; i < occupied.length; i++) {
       for (let j = i + 1; j < occupied.length; j++) {
         const a = occupied[i];
@@ -779,7 +830,11 @@ export function evaluateHabitat(rawMission: MissionConfig, zones: ZoneNode[]): E
 
   // 8. ISS CO2 Pocket & Ventilation Airflow Check (NASA-STD-3001 ppCO2)
   const eclssZones = zones.filter((z) => z.type === 'eclss');
-  const { links: airflowLinks, stagnantZoneIds } = evaluateVentilationAirflow(mission, zones);
+  const { links: airflowLinks, stagnantZoneIds } = evaluateVentilationAirflow(
+    mission,
+    zones,
+    options
+  );
 
   if (eclssZones.length === 0) {
     penalty += 12;

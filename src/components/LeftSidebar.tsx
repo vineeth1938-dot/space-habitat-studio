@@ -7,7 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { HABITAT_PRESETS } from '../data/presets';
-import { ZONE_CATALOG, ZONE_TYPES_LIST } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog, ZONE_TYPES_LIST } from '../data/zoneCatalog';
 import { getRequiredNhvPerCrew } from '../engine/ruleEngine';
 import { GravityRegime, HullType, ZoneCatalogEntry, ZoneType } from '../types/habitat';
 import { formatDeckLabel, useHabitatStore } from '../store/habitatStore';
@@ -16,7 +16,7 @@ interface LeftSidebarProps {
   isMobileDrawer?: boolean;
 }
 
-const CONCISE_ZONE_NAMES: Record<ZoneType, string> = {
+const CONCISE_ZONE_NAMES: Record<Exclude<ZoneType, 'custom'>, string> = {
   crew_quarters: 'Crew Quarters',
   galley: 'Galley & Wardroom',
   hygiene: 'Hygiene (UWMS)',
@@ -37,10 +37,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     report,
     selectedZoneId,
     leftSidebarCollapsed,
+    customTemplates,
     toggleLeftSidebar,
     updateMission,
     updateHull,
     addZone,
+    addCustomTemplateZone,
+    setCustomModalOpen,
     clearAllZones,
     setMobileDrawer,
   } = useHabitatStore();
@@ -69,7 +72,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     () => (selectedZoneId ? zones.find((z) => z.id === selectedZoneId) ?? null : null),
     [zones, selectedZoneId]
   );
-  const selectedEntry = selectedZone ? ZONE_CATALOG[selectedZone.type] : null;
+  const selectedEntry = selectedZone ? getZoneEffectiveCatalog(selectedZone) : null;
 
   if (!isMobileDrawer && leftSidebarCollapsed) {
     return (
@@ -166,6 +169,28 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
         )}
       </div>
 
+      {/* Pinned Gross Vol | Dry+Wet | Launch $M Hairline Strip (Parity with backup-v1 across both tabs) */}
+      <div className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/50 text-center py-1.5">
+        <div>
+          <div className="text-[9.5px] text-[var(--text-muted)]">Gross Vol</div>
+          <div className="text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)]">
+            {report.grossVolumeM3}m³
+          </div>
+        </div>
+        <div>
+          <div className="text-[9.5px] text-[var(--text-muted)]">Dry+Wet</div>
+          <div className="text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)]">
+            {(report.estimatedMassKg / 1000).toFixed(1)}t
+          </div>
+        </div>
+        <div>
+          <div className="text-[9.5px] text-[var(--text-muted)]">Launch</div>
+          <div className="text-[11px] font-mono-telemetry font-semibold text-emerald-700">
+            ${report.estimatedLaunchCostM}M
+          </div>
+        </div>
+      </div>
+
       {/* Body */}
       <div className="flex-1 overflow-y-auto flex flex-col">
         {tab === 'zones' ? (
@@ -216,7 +241,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                           style={{ backgroundColor: entry.color }}
                         />
                         <span className="text-xs font-medium text-[var(--text-primary)] truncate">
-                          {CONCISE_ZONE_NAMES[entry.type]}
+                          {CONCISE_ZONE_NAMES[entry.type as Exclude<ZoneType, 'custom'>]}
                         </span>
                       </div>
 
@@ -239,6 +264,53 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                     </div>
                   );
                 })}
+
+                {/* User-Defined Custom Modules */}
+                {customTemplates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    draggable
+                    onDragStart={(e) => {
+                      setHoveredEntry(null);
+                      e.dataTransfer.setData('application/x-habitat-custom-tpl', tpl.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    title={`${tpl.width}×${tpl.height}m • ${tpl.illuminanceLux} lx • ${tpl.noiseEmitDba} dBA${tpl.isWaterMassShield ? ' • H₂O Shield' : ''}`}
+                    className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-sky-50/45 hover:bg-sky-50 transition-colors cursor-grab active:cursor-grabbing"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/10"
+                        style={{ backgroundColor: tpl.color }}
+                      />
+                      <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                        {tpl.label}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => addCustomTemplateZone(tpl.id)}
+                      title={`Add ${tpl.label}`}
+                      aria-label={`Add ${tpl.label}`}
+                      className="w-6 h-6 rounded-md bg-white hover:bg-sky-50 text-[var(--text-secondary)] hover:text-sky-700 border border-[var(--border-subtle)] hover:border-sky-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* "+ Custom Module" Builder Trigger */}
+              <div className="px-2.5 pt-2.5 pb-1">
+                <button
+                  type="button"
+                  onClick={() => setCustomModalOpen(true)}
+                  className="w-full py-1.5 px-2.5 rounded-lg border border-dashed border-sky-400 bg-sky-50/55 hover:bg-sky-100/70 text-sky-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>+ Custom Module</span>
+                </button>
               </div>
             </div>
 

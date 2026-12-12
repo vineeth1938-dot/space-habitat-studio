@@ -1,13 +1,14 @@
 import { MissionConfig, ZoneNode, ZoneType } from '../types/habitat';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import {
   clampZoneToHull,
   getDistance3D,
   getEdgeDistance2D,
+  getHorizontalFootprintOverlapArea,
   getHullBounds,
   getRectOverlapArea,
+  getVerticalTransferShaft,
   isRectInsideHull,
-  resolveDeckAndHullCollisions,
   sanitizeMissionConfig,
   snapToGrid,
 } from './hullMath';
@@ -31,40 +32,49 @@ function makeZoneId(type: ZoneType): string {
   return `${type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function buildDeckSearchOrder(activeDeck: number, totalDecks: number, preferOtherDecks = false): number[] {
+/**
+ * Always prioritizes `preferredDeck` (the module's current deck or the user's activeDeck) FIRST,
+ * only listing other active decks as an emergency overflow fallback if `preferredDeck` is 100% full.
+ */
+function buildDeckSearchOrder(preferredDeck: number, totalDecks: number): number[] {
   const order: number[] = [];
-  if (!preferOtherDecks && activeDeck >= 0 && activeDeck < totalDecks) {
-    order.push(activeDeck);
+  if (preferredDeck >= 0 && preferredDeck < totalDecks) {
+    order.push(preferredDeck);
   }
   for (let d = 0; d < totalDecks; d++) {
     if (!order.includes(d)) order.push(d);
-  }
-  if (preferOtherDecks && activeDeck >= 0 && activeDeck < totalDecks && !order.includes(activeDeck)) {
-    order.push(activeDeck);
   }
   return order;
 }
 
 /**
  * Finds the best collision-free placement for `probeBase` across `deckOrder`.
- * Lower `costFn` is better. Strongly prefers keeping the central A* translation spine clear.
+ * Strictly keeps modules on `deckOrder[0]` (their current deck) whenever a compliant
+ * collision-free slot (`cost < compliantCostCeiling`) exists on that deck, so rooms on
+ * Deck 2 and Deck 3 are never pulled onto Deck 1.
  */
 function findBestSlotAcrossDecks(
   mission: MissionConfig,
   existingZones: ZoneNode[],
   probeBase: Omit<ZoneNode, 'x' | 'y' | 'deck'>,
   deckOrder: number[],
-  costFn: (candidate: ZoneNode) => number
+  costFn: (candidate: ZoneNode) => number,
+  compliantCostCeiling = 165
 ): ZoneNode | null {
   const { hull } = mission;
   const { width, depth, wall } = getHullBounds(hull);
   const midY = depth / 2;
+  const shaft = hull.decks > 1 ? getVerticalTransferShaft(hull) : null;
 
-  let best: ZoneNode | null = null;
-  let bestCost = Infinity;
+  let overallBest: ZoneNode | null = null;
+  let overallBestCost = Infinity;
 
-  for (const d of deckOrder) {
+  for (let di = 0; di < deckOrder.length; di++) {
+    const d = deckOrder[di];
     const deckPeers = existingZones.filter((z) => z.deck === d && z.id !== probeBase.id);
+
+    let deckBest: ZoneNode | null = null;
+    let deckBestCost = Infinity;
 
     const yCandidates: number[] = [
       snapToGrid(wall + 0.25),
@@ -98,21 +108,124 @@ function findBestSlotAcrossDecks(
           spinePenalty = overlapSpine * 120;
         }
 
-        const c = costFn(cand) + spinePenalty;
-        if (c < bestCost) {
-          bestCost = c;
-          best = cand;
+        // Keep inter-deck transfer hatch open on multi-deck habitats
+        let shaftPenalty = 0;
+        if (shaft) {
+          const nearX = Math.max(cand.x, Math.min(shaft.x, cand.x + cand.width));
+          const nearY = Math.max(cand.y, Math.min(shaft.y, cand.y + cand.height));
+          const dShaft = Math.hypot(shaft.x - nearX, shaft.y - nearY);
+          if (dShaft < shaft.radiusM + 0.15) {
+            shaftPenalty = (shaft.radiusM + 0.15 - dShaft) * 320 + 180;
+          }
+        }
+
+        const deckChangePenalty = di === 0 ? 0 : 45 * di;
+        const c = costFn(cand) + spinePenalty + shaftPenalty + deckChangePenalty;
+        if (c < deckBestCost) {
+          deckBestCost = c;
+          deckBest = cand;
         }
       }
     }
+
+    if (deckBest && deckBestCost < overallBestCost) {
+      overallBestCost = deckBestCost;
+      overallBest = deckBest;
+    }
+
+    // Stay on current/preferred deck whenever a compliant slot exists on it!
+    if (deckBest && deckBestCost < compliantCostCeiling) {
+      return deckBest;
+    }
   }
 
-  return best;
+  return overallBest;
 }
 
 /**
- * Ensures hull has space to place `probeBase`; if every current deck is packed, expands decks (up to 3)
- * or hull length/diameter slightly so required life-support modules can always be added cleanly.
+ * Resolves collisions ONLY on `targetDecks`, keeping every module on all other decks
+ * 100% untouched at its exact deck and (x, y) coordinates.
+ */
+function resolveCollisionsOnDecksOnly(
+  rawMission: MissionConfig,
+  zones: ZoneNode[],
+  targetDecks: Set<number>
+): ZoneNode[] {
+  const mission = sanitizeMissionConfig(rawMission);
+  const { hull } = mission;
+  const { width, depth, wall } = getHullBounds(hull);
+
+  const untouched = zones
+    .filter((z) => !targetDecks.has(z.deck))
+    .map((z) => ({ ...z }));
+  const placed: ZoneNode[] = [...untouched];
+
+  for (const raw of zones.filter((z) => targetDecks.has(z.deck))) {
+    const z = clampZoneToHull(raw, hull);
+    const fitsCurrent =
+      isRectInsideHull(z.x, z.y, z.width, z.height, hull) &&
+      placed.every((p) => getRectOverlapArea(z, p) <= 0.02);
+
+    if (fitsCurrent || z.locked) {
+      placed.push(z);
+      continue;
+    }
+
+    const deckOrder = buildDeckSearchOrder(z.deck, hull.decks);
+    let best: ZoneNode | null = null;
+    for (const d of deckOrder) {
+      let bestDist = Infinity;
+      for (let py = snapToGrid(wall + 0.25); py <= depth - wall - z.height + 1e-6; py += 0.25) {
+        for (let px = snapToGrid(wall + 0.25); px <= width - wall - z.width + 1e-6; px += 0.25) {
+          const sx = snapToGrid(px);
+          const sy = snapToGrid(py);
+          if (!isRectInsideHull(sx, sy, z.width, z.height, hull)) continue;
+          const probe: ZoneNode = { ...z, deck: d, x: sx, y: sy };
+          if (placed.some((p) => getRectOverlapArea(probe, p) > 0.02)) continue;
+          const dist = Math.hypot(sx - z.x, sy - z.y);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = probe;
+          }
+        }
+      }
+      if (best) break;
+    }
+    placed.push(best ?? z);
+  }
+
+  // Preserve original array ordering
+  const byId = new Map(placed.map((z) => [z.id, z]));
+  return zones.map((z) => byId.get(z.id) ?? z);
+}
+
+/**
+ * Optimizes ONLY modules on `targetDecks` by temporarily locking all modules on unaffected decks,
+ * guaranteeing rooms on other decks are never moved, flattened, or deleted.
+ */
+function optimizeTargetDecksOnly(
+  mission: MissionConfig,
+  zones: ZoneNode[],
+  targetDecks: Set<number>
+): ZoneNode[] {
+  const origLocked = new Map(zones.map((z) => [z.id, Boolean(z.locked)]));
+  const masked = zones.map((z) =>
+    targetDecks.has(z.deck) ? { ...z } : { ...z, locked: true }
+  );
+  const opt = autoOptimizeLayout(mission, masked, 42);
+  return opt.zones.map((z) => {
+    if (!targetDecks.has(z.deck)) {
+      const orig = zones.find((o) => o.id === z.id);
+      if (orig) return { ...orig };
+    }
+    const wasLocked = origLocked.get(z.id) ?? false;
+    return wasLocked ? { ...z, locked: true } : { ...z, locked: false };
+  });
+}
+
+/**
+ * Ensures hull has space to place `probeBase`; places on `activeDeck` first and only spills
+ * to another open deck or expands hull capacity if `activeDeck` is physically full.
  */
 function placeNewRequiredZone(
   rawMission: MissionConfig,
@@ -120,8 +233,7 @@ function placeNewRequiredZone(
   type: ZoneType,
   activeDeck: number,
   costFn: (cand: ZoneNode, m: MissionConfig) => number,
-  customSize?: { width: number; height: number },
-  preferOtherDecks = false
+  customSize?: { width: number; height: number }
 ): { mission: MissionConfig; zone: ZoneNode } {
   let mission = sanitizeMissionConfig(structuredClone(rawMission));
   const cat = ZONE_CATALOG[type];
@@ -140,7 +252,7 @@ function placeNewRequiredZone(
   };
 
   for (let attempt = 0; attempt < 4; attempt++) {
-    const deckOrder = buildDeckSearchOrder(activeDeck, mission.hull.decks, preferOtherDecks);
+    const deckOrder = buildDeckSearchOrder(activeDeck, mission.hull.decks);
     const placed = findBestSlotAcrossDecks(mission, zones, probeBase, deckOrder, (cand) =>
       costFn(cand, mission)
     );
@@ -183,7 +295,7 @@ function placeNewRequiredZone(
 }
 
 function receivedSleepNoiseDba(src: ZoneNode, tgt: ZoneNode, deckHeight: number): number {
-  const srcDba = ZONE_CATALOG[src.type]?.noiseEmitDba ?? 45;
+  const srcDba = getZoneEffectiveCatalog(src).noiseEmitDba;
   const dist = getDistance3D(src, tgt, deckHeight);
   const dEff = Math.max(0.8, dist + 0.5);
   const atten = src.deck !== tgt.deck ? 14 : dist >= 0.75 ? 8 : 3;
@@ -262,10 +374,18 @@ export function applyTargetedRuleFix(
     };
   }
 
-  // 2. Out-of-bounds geometry (geom-oob)
+  // 2. Out-of-bounds geometry (geom-oob) — only adjust breaching decks
   if (violationId === 'geom-oob') {
-    const clamped = zones.map((z) => clampZoneToHull(z, mission.hull));
-    zones = resolveDeckAndHullCollisions(mission, clamped);
+    const affectedSet = new Set(violation.affectedZoneIds);
+    const affectedDecks = new Set(
+      zones
+        .filter((z) => affectedSet.has(z.id))
+        .map((z) => Math.max(0, Math.min(mission.hull.decks - 1, z.deck)))
+    );
+    const clamped = zones.map((z) =>
+      affectedSet.has(z.id) ? clampZoneToHull(z, mission.hull) : { ...z }
+    );
+    zones = resolveCollisionsOnDecksOnly(mission, clamped, affectedDecks);
     return {
       mission,
       zones,
@@ -274,9 +394,12 @@ export function applyTargetedRuleFix(
     };
   }
 
-  // 3. Overlapping module collisions (geom-overlap)
+  // 3. Overlapping module collisions (geom-overlap) — only separate colliding decks
   if (violationId === 'geom-overlap') {
     const affectedSet = new Set(violation.affectedZoneIds);
+    const affectedDecks = new Set(
+      zones.filter((z) => affectedSet.has(z.id)).map((z) => z.deck)
+    );
     const fixed = zones.filter((z) => !affectedSet.has(z.id) || z.locked);
     const colliding = zones.filter((z) => affectedSet.has(z.id) && !z.locked);
     const placed: ZoneNode[] = [...fixed];
@@ -288,7 +411,7 @@ export function applyTargetedRuleFix(
         placed,
         col,
         deckOrder,
-        (cand) => Math.hypot(cand.x - col.x, cand.y - col.y) + (cand.deck !== col.deck ? 8 : 0)
+        (cand) => Math.hypot(cand.x - col.x, cand.y - col.y)
       );
       if (slot) {
         placed.push(slot);
@@ -296,10 +419,12 @@ export function applyTargetedRuleFix(
         placed.push(col);
       }
     }
-    const stillOverlaps = evaluateHabitat(mission, placed).violations.some(
+    const byId = new Map(placed.map((z) => [z.id, z]));
+    const ordered = zones.map((z) => byId.get(z.id) ?? z);
+    const stillOverlaps = evaluateHabitat(mission, ordered).violations.some(
       (v) => v.id === 'geom-overlap'
     );
-    zones = stillOverlaps ? resolveDeckAndHullCollisions(mission, placed) : placed;
+    zones = stillOverlaps ? resolveCollisionsOnDecksOnly(mission, ordered, affectedDecks) : ordered;
     return {
       mission,
       zones,
@@ -444,11 +569,13 @@ export function applyTargetedRuleFix(
         for (const s of slp) {
           const rec = receivedSleepNoiseDba(cand, s, deckHeight);
           if (rec > SLEEP_NOISE_LIMIT_DBA) penalty += (rec - SLEEP_NOISE_LIMIT_DBA) * 45 + 160;
+          if (Math.abs(cand.deck - s.deck) === 1) {
+            const vo = getHorizontalFootprintOverlapArea(cand, s);
+            if (vo > 0.1) penalty += vo * 220 + 260;
+          }
         }
         return penalty;
-      },
-      undefined,
-      mission.hull.decks > 1
+      }
     );
     zones = [...zones, res.zone];
     return {
@@ -471,8 +598,11 @@ export function applyTargetedRuleFix(
     let nextZones = [...zones, res.zone];
     const checkRep = evaluateHabitat(res.mission, nextZones);
     if (!checkRep.egress.overallReachable) {
-      const opt = autoOptimizeLayout(res.mission, nextZones, 42);
-      nextZones = opt.zones;
+      const blockedDecks = new Set(
+        checkRep.egress.airlockPaths.filter((p) => !p.reachable).map((p) => p.deck)
+      );
+      blockedDecks.add(res.zone.deck);
+      nextZones = optimizeTargetDecksOnly(res.mission, nextZones, blockedDecks);
     }
     return {
       mission: res.mission,
@@ -539,12 +669,14 @@ export function applyTargetedRuleFix(
     };
   }
 
-  // 12. 0g Local-Vertical Mismatch (orient-0g-mismatch)
+  // 12. 0g Local-Vertical Mismatch (orient-0g-mismatch) — keep rooms on their current deck
   if (violationId === 'orient-0g-mismatch') {
     const alignedIds: string[] = [];
+    const affectedDecks = new Set<number>();
     const rotatedZones = zones.map((z) => {
       if (z.locked || z.rotation === 0) return z;
       alignedIds.push(z.id);
+      affectedDecks.add(z.deck);
       const swap = z.rotation === 90 || z.rotation === 270;
       return clampZoneToHull(
         {
@@ -559,7 +691,7 @@ export function applyTargetedRuleFix(
     const hasOverlap = evaluateHabitat(mission, rotatedZones).violations.some(
       (v) => v.id === 'geom-overlap'
     );
-    zones = hasOverlap ? resolveDeckAndHullCollisions(mission, rotatedZones) : rotatedZones;
+    zones = hasOverlap ? resolveCollisionsOnDecksOnly(mission, rotatedZones, affectedDecks) : rotatedZones;
     return {
       mission,
       zones,
@@ -568,7 +700,7 @@ export function applyTargetedRuleFix(
     };
   }
 
-  // 13. Acoustic Isolation Violation (acoustic-<srcId>-<tgtId>)
+  // 13. Acoustic Isolation & Inter-Deck Structure-Borne Vibration Violation
   if (violation.category === 'ACOUSTIC' && violation.affectedZoneIds.length >= 2) {
     const [srcId, tgtId] = violation.affectedZoneIds;
     const src = zones.find((z) => z.id === srcId);
@@ -577,31 +709,38 @@ export function applyTargetedRuleFix(
 
     if (mover) {
       const peers = zones.filter((z) => z.id !== mover.id);
-      const sleepPeers = peers.filter((z) => ZONE_CATALOG[z.type]?.isQuietZone);
-      const noisyPeers = peers.filter((z) => ZONE_CATALOG[z.type]?.noiseEmitDba >= 60);
-      const hygPeers = peers.filter((z) => ZONE_CATALOG[z.type]?.isContaminationSource);
+      const sleepPeers = peers.filter((z) => getZoneEffectiveCatalog(z).isQuietZone);
+      const noisyPeers = peers.filter((z) => getZoneEffectiveCatalog(z).noiseEmitDba >= 60);
+      const hygPeers = peers.filter((z) => getZoneEffectiveCatalog(z).isContaminationSource);
       const { deckHeight } = getHullBounds(mission.hull);
 
-      const deckOrder = buildDeckSearchOrder(
-        mover.deck,
-        mission.hull.decks,
-        mission.hull.decks > 1
-      );
+      const isInterDeckRule = violation.id.startsWith('interdeck-acoustic-');
+      const deckOrder = buildDeckSearchOrder(mover.deck, mission.hull.decks);
       const relocated = findBestSlotAcrossDecks(mission, peers, mover, deckOrder, (cand) => {
         let cost = 0;
-        if (ZONE_CATALOG[cand.type]?.noiseEmitDba >= 60) {
+        const candCat = getZoneEffectiveCatalog(cand);
+        if (candCat.noiseEmitDba >= 60) {
           for (const s of sleepPeers) {
             const rec = receivedSleepNoiseDba(cand, s, deckHeight);
             if (rec > SLEEP_NOISE_LIMIT_DBA) cost += (rec - SLEEP_NOISE_LIMIT_DBA) * 60 + 250;
             else cost -= Math.min(8, SLEEP_NOISE_LIMIT_DBA - rec);
+
+            if (Math.abs(cand.deck - s.deck) === 1) {
+              const vo = getHorizontalFootprintOverlapArea(cand, s);
+              if (vo > 0.1) cost += vo * 240 + 320;
+            }
           }
         } else {
           for (const n of noisyPeers) {
             const rec = receivedSleepNoiseDba(n, cand, deckHeight);
             if (rec > SLEEP_NOISE_LIMIT_DBA) cost += (rec - SLEEP_NOISE_LIMIT_DBA) * 60 + 250;
+            if (Math.abs(n.deck - cand.deck) === 1) {
+              const vo = getHorizontalFootprintOverlapArea(n, cand);
+              if (vo > 0.1) cost += vo * 240 + 320;
+            }
           }
         }
-        if (ZONE_CATALOG[cand.type]?.isContaminationSensitive) {
+        if (candCat.isContaminationSensitive) {
           for (const h of hygPeers) {
             const d = getDistance3D(h, cand, deckHeight);
             const eff = h.deck !== cand.deck ? Math.max(d, 3.5) : d;
@@ -618,7 +757,9 @@ export function applyTargetedRuleFix(
           return {
             mission,
             zones: candidateZones,
-            actionTaken: `Relocated ${mover.label} to Deck ${relocated.deck + 1} (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) below 50 dBA sleep limit.`,
+            actionTaken: isInterDeckRule
+              ? `Staggered ${mover.label} horizontally on Deck ${relocated.deck + 1} (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) to eliminate inter-deck vibration coupling.`
+              : `Relocated ${mover.label} on Deck ${relocated.deck + 1} (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) below 50 dBA sleep limit.`,
             affectedZoneIds: [mover.id],
             focusDeck: relocated.deck,
           };
@@ -637,11 +778,7 @@ export function applyTargetedRuleFix(
     if (mover) {
       const peers = zones.filter((z) => z.id !== mover.id);
       const { deckHeight } = getHullBounds(mission.hull);
-      const deckOrder = buildDeckSearchOrder(
-        mover.deck,
-        mission.hull.decks,
-        mission.hull.decks > 1
-      );
+      const deckOrder = buildDeckSearchOrder(mover.deck, mission.hull.decks);
       const relocated = findBestSlotAcrossDecks(mission, peers, mover, deckOrder, (cand) => {
         let cost = 0;
         const targets = ZONE_CATALOG[cand.type]?.isContaminationSource
@@ -663,7 +800,7 @@ export function applyTargetedRuleFix(
           return {
             mission,
             zones: candidateZones,
-            actionTaken: `Separated ${mover.label} to Deck ${relocated.deck + 1} (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) for ≥3.0m bio-isolation.`,
+            actionTaken: `Separated ${mover.label} on Deck ${relocated.deck + 1} (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) for ≥3.0m bio-isolation.`,
             affectedZoneIds: [mover.id],
             focusDeck: relocated.deck,
           };
@@ -672,7 +809,7 @@ export function applyTargetedRuleFix(
     }
   }
 
-  // 15. Circadian Light-Spill or Low Stowage Illuminance
+  // 15. Circadian Light-Spill or Low Stowage Illuminance (keep module on its current deck!)
   if (violationId === 'light-circadian-spill' || violationId === 'light-corridor-low') {
     const moverId =
       violationId === 'light-circadian-spill'
@@ -683,8 +820,30 @@ export function applyTargetedRuleFix(
         : violation.affectedZoneIds[0];
     const mover = zones.find((z) => z.id === moverId && !z.locked);
     if (mover) {
+      // If Stowage is on a deck with zero >=180-lux lit bays, add a lit Science/Medical bay on that deck
+      // instead of pulling the Stowage rack off its current deck!
+      const sameDeckLit = zones.filter(
+        (z) => z.deck === mover.deck && getZoneEffectiveCatalog(z).illuminanceLux >= 180
+      );
+      if (violationId === 'light-corridor-low' && sameDeckLit.length === 0) {
+        const res = placeNewRequiredZone(mission, zones, 'medical', mover.deck, (cand) => {
+          if (cand.deck !== mover.deck) return 400;
+          return Math.abs(getEdgeDistance2D(cand, mover) - 1.5) * 18;
+        });
+        const nextZones = [...zones, res.zone];
+        if (!evaluateHabitat(res.mission, nextZones).violations.some((v) => v.id === violationId)) {
+          return {
+            mission: res.mission,
+            zones: nextZones,
+            actionTaken: `Added ${res.zone.label} on Deck ${mover.deck + 1} to provide ≥108 lux task/translation illumination.`,
+            affectedZoneIds: [res.zone.id, mover.id],
+            focusDeck: mover.deck,
+          };
+        }
+      }
+
       const peers = zones.filter((z) => z.id !== mover.id);
-      const deckOrder = buildDeckSearchOrder(mover.deck, mission.hull.decks);
+      const deckOrder = [mover.deck];
       const relocated = findBestSlotAcrossDecks(mission, peers, mover, deckOrder, (cand) => {
         const testRep = evaluateHabitat(mission, [...peers, cand]);
         return testRep.violations.some((v) => v.id === violationId) ? 500 : -testRep.score;
@@ -724,7 +883,7 @@ export function applyTargetedRuleFix(
           return {
             mission,
             zones: candidateZones,
-            actionTaken: `Moved ${eclss.label} to (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) to restore active IMV air exchange.`,
+            actionTaken: `Moved ${eclss.label} on Deck ${relocated.deck + 1} (${relocated.x.toFixed(2)}m, ${relocated.y.toFixed(2)}m) to restore active IMV air exchange.`,
             affectedZoneIds: [eclss.id],
             focusDeck: relocated.deck,
           };
@@ -733,12 +892,22 @@ export function applyTargetedRuleFix(
     }
   }
 
-  // 17. Blocked A* Egress / Corridor Pinch-Points (or crowded fallback for Acoustic/Contam)
+  // 17. Blocked A* Egress / Corridor Pinch-Points — only adjust blocked deck(s)
   if (violation.category === 'EGRESS') {
     const { depth } = getHullBounds(mission.hull);
     const midY = depth / 2;
+    const blockedDecks = new Set(
+      [
+        ...currentReport.egress.airlockPaths.filter((p) => !p.reachable).map((p) => p.deck),
+        ...currentReport.egress.shelterPaths.filter((p) => !p.reachable).map((p) => p.deck),
+        ...currentReport.egress.bottleneckPoints.map((b) => b.deck),
+      ]
+    );
+    if (blockedDecks.size === 0) blockedDecks.add(activeDeck);
+
     const chokers = zones.filter(
       (z) =>
+        blockedDecks.has(z.deck) &&
         !z.locked &&
         z.type !== 'airlock' &&
         Math.min(z.y + z.height, midY + 0.6) - Math.max(z.y, midY - 0.6) > 0.1
@@ -749,7 +918,7 @@ export function applyTargetedRuleFix(
       const movedIds: string[] = [];
       for (const ch of chokers) {
         const peers = working.filter((z) => z.id !== ch.id);
-        const deckOrder = buildDeckSearchOrder(ch.deck, mission.hull.decks);
+        const deckOrder = [ch.deck];
         const slot = findBestSlotAcrossDecks(
           mission,
           peers,
@@ -767,19 +936,27 @@ export function applyTargetedRuleFix(
         return {
           mission,
           zones: working,
-          actionTaken: `Cleared central A* translation spine by relocating ${movedIds.length} corridor-blocking module(s).`,
+          actionTaken: `Cleared central A* translation spine by relocating ${movedIds.length} corridor-blocking module(s) on Deck ${Array.from(blockedDecks).map((d) => d + 1).join(', ')}.`,
           affectedZoneIds: movedIds,
         };
       }
     }
   }
 
-  // Deterministic multi-constraint fallback when single-room move is blocked by tight packing
-  const opt = autoOptimizeLayout(mission, zones, 42);
+  // Deterministic deck-scoped fallback: ONLY adjust the deck(s) involved in `violation`,
+  // keeping all rooms on unaffected decks 100% untouched!
+  const targetDecks = new Set(
+    zones.filter((z) => violation.affectedZoneIds.includes(z.id)).map((z) => z.deck)
+  );
+  if (targetDecks.size === 0) {
+    targetDecks.add(Math.max(0, Math.min(mission.hull.decks - 1, activeDeck)));
+  }
+  const nextZones = optimizeTargetDecksOnly(mission, zones, targetDecks);
+  const afterRep = evaluateHabitat(mission, nextZones);
   return {
     mission,
-    zones: opt.zones,
-    actionTaken: `Repacked habitat modules to resolve ${violation.ruleCode} (${opt.beforeReport.score} → ${opt.afterReport.score}).`,
+    zones: nextZones,
+    actionTaken: `Repacked Deck ${Array.from(targetDecks).map((d) => d + 1).join(', ')} modules to resolve ${violation.ruleCode} (${currentReport.score} → ${afterRep.score}).`,
     affectedZoneIds: violation.affectedZoneIds,
   };
 }

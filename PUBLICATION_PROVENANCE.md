@@ -25,3 +25,14 @@ This publication snapshot derives from the genuine source checkpoint `3cc1bb88f9
 The parent is the already published sanitized Stage 1 commit `fb122e098e48b9d8380f6e041387a04614eb05f3`. The new publication commit uses its actual current timestamp and release author. The November source dates remain pre-hackathon development, not a fabricated current development timeline. Original source commits and backups stay unchanged privately. No original private-history commit is an ancestor of this sanitized publication lineage.
 
 Sanitization retains portable screenshot output, local-artifact exclusions and truthful publication/provenance documentation, and omits generated TypeScript cache. All application source and engine behavior reproduce the genuine Stage 2 source checkpoint. Stage 3 and later work is outside this snapshot and requires separate publication authorization. Repository visibility remains private; no deployment or automatic merge is authorized.
+
+## Stage 3 — engineering workflows and persistent multi-deck fixes
+
+This publication snapshot derives from genuine source checkpoint `392aeeda99f5af1ba5d4f18c11e57188b0f4212d` and the following source changes after the Stage 2 checkpoint:
+
+- `fda2a13afb1eaea16edf88cebe6698f7c048b375` — inter-deck acoustics, judge comparison PNG/PDF exports, failure drills, 24-hour crew scheduling and custom module builder, originally 2026-11-28.
+- `392aeeda99f5af1ba5d4f18c11e57188b0f4212d` — room preservation across view switches, Auto-Optimize and Apply Fix, plus the 3D transfer hatch, originally 2026-11-28.
+
+The parent is the already published sanitized Stage 2 commit `291fe1ac983c30f1789f484ee4b6508f274138f2`. This publication commit uses its actual current timestamp and release author. The November source dates describe pre-hackathon development, not a fabricated current development timeline. Original source commits and protected backups stay unchanged privately. No original private-history commit is an ancestor of this sanitized publication lineage.
+
+Sanitization retains portable screenshot output, local-artifact exclusions and truthful publication/provenance documentation, and omits generated TypeScript cache. Application source and engine behavior reproduce the genuine Stage 3 source checkpoint. Stage 4 and later Adaption AI work is outside this snapshot and requires separate publication authorization. Repository visibility remains private; no deployment or automatic merge is authorized.

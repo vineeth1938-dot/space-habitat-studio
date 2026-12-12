@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  FileCheck2,
   PanelRightClose,
   PanelRightOpen,
   RotateCcw,
@@ -19,20 +20,27 @@ interface EngineeringInspectorProps {
   isMobileDrawer?: boolean;
 }
 
-type CoreMetricKey = 'all' | 'NHV' | 'ACOUSTIC' | 'CONTAMINATION' | 'EGRESS';
+type CoreMetricKey =
+  | 'all'
+  | 'NHV'
+  | 'ACOUSTIC'
+  | 'CONTAMINATION'
+  | 'EGRESS'
+  | 'AIRFLOW'
+  | 'RADIATION';
+type SeverityFilter = 'all' | 'issues' | 'pass';
 
 export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
   isMobileDrawer = false,
 }) => {
   const {
-    activePresetId,
+    mission,
     zones,
     report,
     lastOptimization,
     lastRuleFix,
     rightSidebarCollapsed,
     toggleRightSidebar,
-    loadPreset,
     highlightZones,
     runAutoOptimize,
     revertOptimization,
@@ -40,10 +48,12 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
     applyRuleFix,
     undoRuleFix,
     dismissRuleFix,
+    setAuditModalOpen,
     setMobileDrawer,
   } = useHabitatStore();
 
   const [categoryFilter, setCategoryFilter] = useState<CoreMetricKey>('all');
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [expandedRuleId, setExpandedRuleId] = useState<string | null>(null);
 
   const score = report.score;
@@ -62,6 +72,12 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
             label: 'Hazardous',
             cls: 'bg-rose-50 text-rose-800 border-rose-200',
           };
+
+  const gross = Math.max(1, report.grossVolumeM3);
+  const structPct = Math.min(100, (report.structureVolumeM3 / gross) * 100);
+  const equipPct = Math.min(100 - structPct, (report.equipmentVolumeM3 / gross) * 100);
+  const deadPct = Math.min(100 - structPct - equipPct, (report.deadSpaceM3 / gross) * 100);
+  const nhvPct = Math.max(0, 100 - structPct - equipPct - deadPct);
 
   const coreCells = useMemo(() => {
     const worstSeverity = (cats: RuleCategory[]): Severity => {
@@ -99,24 +115,48 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
         metric: minContamM !== null ? `${minContamM.toFixed(1)} m` : '≥3.0 m',
         severity: worstSeverity(['CONTAMINATION']),
       },
+      {
+        key: 'EGRESS' as const,
+        label: 'Egress A*',
+        metric: report.egress.overallReachable
+          ? `${report.egress.worstCaseDistanceM.toFixed(1)} m`
+          : 'BLOCKED',
+        severity: worstSeverity(['EGRESS', 'ORIENTATION']),
+      },
+      {
+        key: 'AIRFLOW' as const,
+        label: 'Airflow',
+        metric:
+          report.stagnantZoneIds.length > 0 ? `${report.stagnantZoneIds.length} CO₂` : 'IMV OK',
+        severity: worstSeverity(['AIRFLOW']),
+      },
+      {
+        key: 'RADIATION' as const,
+        label: 'Shielding',
+        metric: `+${report.waterWall.shieldingBonusGcm2} g`,
+        severity: worstSeverity(['RADIATION']),
+      },
     ];
   }, [report]);
 
   const filteredViolations = useMemo(() => {
-    if (categoryFilter === 'all') return report.violations;
     return report.violations.filter((v) => {
-      if (categoryFilter === 'NHV') {
-        return v.category === 'NHV' || v.category === 'CREW_SUPPORT' || v.category === 'GEOMETRY';
+      if (categoryFilter !== 'all') {
+        const matchesCat =
+          categoryFilter === 'NHV'
+            ? v.category === 'NHV' || v.category === 'CREW_SUPPORT' || v.category === 'GEOMETRY'
+            : categoryFilter === 'ACOUSTIC'
+              ? v.category === 'ACOUSTIC' || v.category === 'LIGHTING'
+              : categoryFilter === 'EGRESS'
+                ? v.category === 'EGRESS' || v.category === 'ORIENTATION'
+                : v.category === categoryFilter;
+        if (!matchesCat) return false;
       }
-      if (categoryFilter === 'ACOUSTIC') {
-        return v.category === 'ACOUSTIC' || v.category === 'LIGHTING';
-      }
-      if (categoryFilter === 'EGRESS') {
-        return v.category === 'EGRESS' || v.category === 'ORIENTATION' || v.category === 'AIRFLOW';
-      }
-      return v.category === categoryFilter;
+      if (severityFilter === 'issues') return v.severity !== 'PASS';
+      if (severityFilter === 'pass') return v.severity === 'PASS';
+      return true;
     });
-  }, [report.violations, categoryFilter]);
+  }, [report.violations, categoryFilter, severityFilter]);
 
   if (!isMobileDrawer && rightSidebarCollapsed) {
     return (
@@ -150,18 +190,32 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
       } shrink-0 border-l border-[var(--border-subtle)] flex flex-col h-full overflow-hidden select-none z-10`}
     >
       {/* Header: Crisp "100 / 100 Flight Ready" + Auto-Optimize */}
-      <div className="p-3 border-b border-[var(--border-subtle)] space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            <span className="text-xl font-bold font-mono-telemetry text-[var(--text-primary)] leading-none">
-              {score}
-            </span>
-            <span className="text-xs font-mono-telemetry text-[var(--text-muted)]">/ 100</span>
-            <span
-              className={`ml-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold truncate ${readiness.cls}`}
-            >
-              {readiness.label}
-            </span>
+      <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span className="text-xl font-bold font-mono-telemetry text-[var(--text-primary)] leading-none">
+                {score}
+              </span>
+              <span className="text-xs font-mono-telemetry text-[var(--text-muted)]">/ 100</span>
+              <span
+                className={`ml-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold truncate ${readiness.cls}`}
+              >
+                {readiness.label}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 mt-1 text-[10px] font-mono-telemetry text-[var(--text-muted)]">
+              <span className={report.criticalCount > 0 ? 'text-rose-700 font-semibold' : ''}>
+                {report.criticalCount} Crit
+              </span>
+              <span>•</span>
+              <span className={report.warningCount > 0 ? 'text-amber-700 font-semibold' : ''}>
+                {report.warningCount} Warn
+              </span>
+              <span>•</span>
+              <span className="text-emerald-700">{report.passCount} Pass</span>
+              <span>• {report.computeTimeMs}ms</span>
+            </div>
           </div>
 
           {isMobileDrawer ? (
@@ -223,6 +277,10 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
               </span>
               <span>Fixed {lastOptimization.violationsFixed}</span>
             </div>
+            <div className="text-[10px] font-mono-telemetry text-emerald-700">
+              Egress: {lastOptimization.beforeWorstEgressM.toFixed(1)}m →{' '}
+              {lastOptimization.afterWorstEgressM.toFixed(1)}m ({lastOptimization.iterations} steps)
+            </div>
 
             <div className="flex items-center justify-between pt-0.5">
               <button
@@ -233,14 +291,10 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
                 <RotateCcw className="w-3 h-3" />
                 <span>Undo</span>
               </button>
-              {lastOptimization.beforeScore === lastOptimization.afterScore && (
-                <button
-                  type="button"
-                  onClick={() => loadPreset(activePresetId)}
-                  className="text-[11px] text-amber-700 hover:text-amber-900 font-medium cursor-pointer"
-                >
-                  Reset Preset
-                </button>
+              {mission.hull.decks > 1 && (
+                <span className="text-[10px] font-mono-telemetry text-emerald-700">
+                  {mission.hull.decks} Decks Preserved
+                </span>
               )}
             </div>
           </div>
@@ -280,13 +334,13 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
         )}
       </div>
 
-      {/* Compact 3-Metric Row (Volume, Acoustics, Bio-Sep) */}
+      {/* 6-Subsystem Compliance Filter Grid (3x2 Parity with backup-v1) */}
       <div
         role="group"
         aria-label="Core Engineering Metrics"
-        className="grid grid-cols-3 divide-x divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/45"
+        className="grid grid-cols-3 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)]/45"
       >
-        {coreCells.map((cell) => {
+        {coreCells.map((cell, idx) => {
           const active = categoryFilter === cell.key;
           const dotColor =
             cell.severity === 'CRITICAL'
@@ -300,7 +354,9 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
               type="button"
               aria-pressed={active}
               onClick={() => setCategoryFilter(active ? 'all' : cell.key)}
-              className={`px-2 py-2 text-left transition-colors cursor-pointer ${
+              className={`px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                idx % 3 !== 2 ? 'border-r border-[var(--border-subtle)]' : ''
+              } ${idx < 3 ? 'border-b border-[var(--border-subtle)]' : ''} ${
                 active ? 'bg-sky-50/90' : 'hover:bg-white/70'
               }`}
               title={`Filter audit checklist by ${cell.label}`}
@@ -309,7 +365,7 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
                 <span className="truncate">{cell.label}</span>
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
               </div>
-              <div className="text-[11px] font-mono-telemetry font-bold text-[var(--text-primary)] mt-0.5 truncate">
+              <div className="text-[10.5px] font-mono-telemetry font-bold text-[var(--text-primary)] mt-0.5 truncate">
                 {cell.metric}
               </div>
             </button>
@@ -317,25 +373,79 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
         })}
       </div>
 
-      {/* Checklist Subheader */}
-      <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)] bg-white/50">
-        <span className="font-medium text-[var(--text-secondary)]">
-          Audit Checklist ({filteredViolations.length})
-        </span>
+      {/* Compact NHV Volumetric Allocation Bar */}
+      <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] bg-white/40 space-y-1">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="text-[var(--text-secondary)] font-medium">
+            NHV ({mission.crewSize} crew • {mission.durationDays}d)
+          </span>
+          <span
+            className={`font-mono-telemetry font-semibold ${
+              report.nhvPerCrewM3 >= report.requiredNhvPerCrewM3
+                ? 'text-emerald-700'
+                : 'text-rose-700'
+            }`}
+          >
+            {report.nhvPerCrewM3} / {report.requiredNhvPerCrewM3}m³
+          </span>
+        </div>
+        <div
+          className="w-full h-1.5 rounded-full bg-slate-200/80 overflow-hidden flex"
+          title={`NHV ${nhvPct.toFixed(0)}% • Equip ${equipPct.toFixed(0)}% • Struct ${structPct.toFixed(0)}% • Dead ${deadPct.toFixed(0)}%`}
+        >
+          <div style={{ width: `${nhvPct}%` }} className="bg-sky-500 h-full" />
+          <div style={{ width: `${equipPct}%` }} className="bg-violet-400 h-full" />
+          <div style={{ width: `${structPct}%` }} className="bg-slate-400 h-full" />
+          <div style={{ width: `${deadPct}%` }} className="bg-slate-300 h-full" />
+        </div>
+      </div>
+
+      {/* Checklist Subheader + Severity Filter (All | Issues | Pass) + Audit Sheet */}
+      <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-1 text-[10.5px] text-[var(--text-muted)] bg-white/60">
+        <div className="flex items-center bg-[var(--surface-elevated)] border border-[var(--border-subtle)] rounded-md p-0.5 gap-0.5">
+          {(
+            [
+              { id: 'all', label: `All (${report.violations.length})` },
+              {
+                id: 'issues',
+                label: `Issues (${report.criticalCount + report.warningCount})`,
+              },
+              { id: 'pass', label: `Pass (${report.passCount})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setSeverityFilter(f.id)}
+              className={`px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                severityFilter === f.id
+                  ? 'bg-white text-[var(--text-primary)] shadow-xs font-semibold'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
         {categoryFilter !== 'all' ? (
           <button
             type="button"
             onClick={() => setCategoryFilter('all')}
             className="text-sky-700 hover:underline font-medium cursor-pointer"
           >
-            Show all
+            Reset
           </button>
         ) : (
-          <span className="font-mono-telemetry">
-            {report.criticalCount > 0 || report.warningCount > 0
-              ? `${report.criticalCount + report.warningCount} open`
-              : 'All pass'}
-          </span>
+          <button
+            type="button"
+            onClick={() => setAuditModalOpen(true)}
+            title="Open Full NASA-STD-3001 Audit Report Sheet"
+            className="inline-flex items-center gap-0.5 text-[10px] text-sky-700 hover:text-sky-900 font-medium cursor-pointer"
+          >
+            <FileCheck2 className="w-3 h-3" />
+            <span>Sheet</span>
+          </button>
         )}
       </div>
 
@@ -375,7 +485,7 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
                 onClick={() => {
                   setExpandedRuleId(isExpanded ? null : v.id);
                   if (v.affectedZoneIds.length > 0) {
-                    highlightZones(v.affectedZoneIds);
+                    highlightZones(v.affectedZoneIds, false);
                   }
                 }}
                 className="w-full px-2.5 py-2 flex items-center justify-between gap-1.5 text-left cursor-pointer"
@@ -478,7 +588,7 @@ export const EngineeringInspector: React.FC<EngineeringInspectorProps> = ({
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() => highlightZones(v.affectedZoneIds)}
+                          onClick={() => highlightZones(v.affectedZoneIds, true)}
                           className="text-[10.5px] text-sky-700 hover:underline font-medium cursor-pointer"
                         >
                           Focus on canvas →

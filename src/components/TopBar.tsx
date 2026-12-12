@@ -1,5 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  Camera,
+  Check,
   Columns2,
   Compass,
   Download,
@@ -9,10 +11,13 @@ import {
   PlayCircle,
   Redo2,
   RotateCcw,
+  ShieldAlert,
   SplitSquareVertical,
   Undo2,
+  XCircle,
 } from 'lucide-react';
 import { HABITAT_PRESETS } from '../data/presets';
+import { DrillScenario } from '../types/habitat';
 import { ViewportMode, useHabitatStore } from '../store/habitatStore';
 
 export const TopBar: React.FC = () => {
@@ -20,6 +25,7 @@ export const TopBar: React.FC = () => {
     activePresetId,
     activeView,
     viewportMode,
+    activeDrill,
     past,
     future,
     lastRuleFix,
@@ -34,7 +40,18 @@ export const TopBar: React.FC = () => {
     undo,
     redo,
     undoRuleFix,
+    saveSnapshot,
+    startDrill,
+    endDrill,
   } = useHabitatStore();
+
+  const [savedToast, setSavedToast] = useState(false);
+
+  const handleSaveSnapshot = () => {
+    saveSnapshot();
+    setSavedToast(true);
+    setTimeout(() => setSavedToast(false), 1800);
+  };
 
   const viewportOptions: Array<{
     id: ViewportMode;
@@ -70,30 +87,36 @@ export const TopBar: React.FC = () => {
         : 'bg-emerald-100 text-emerald-800 border-emerald-200';
 
   return (
-    <header className="h-12 shrink-0 frosted-bar border-b border-[var(--border-subtle)] px-3 flex items-center justify-between gap-2 select-none z-20">
-      {/* Left: App Title + Preset Dropdown + Undo/Redo */}
-      <div className="flex items-center gap-2 min-w-0">
+    <header className="min-h-12 shrink-0 frosted-bar border-b border-[var(--border-subtle)] px-2.5 lg:px-3 py-1 flex flex-wrap lg:flex-nowrap items-center justify-between gap-1.5 select-none z-20">
+      {/* Left: App Title + Preset Dropdown + Reset + Undo/Redo */}
+      <div className="flex items-center gap-1.5 min-w-0">
         <button
           type="button"
           onClick={() => setViewportMode('2d')}
-          className="flex items-center gap-2 shrink-0 text-left cursor-pointer group"
+          className="flex items-center gap-1.5 shrink-0 text-left cursor-pointer group"
+          title="Return to 2D CAD Studio (Shortcuts: R rotate • Del remove • Ctrl+Z/Y undo/redo)"
         >
           <div className="w-7 h-7 rounded-lg bg-sky-600/10 border border-sky-600/25 flex items-center justify-center group-hover:bg-sky-600/15 transition-colors">
             <Compass className="w-4 h-4 text-sky-700" />
           </div>
-          <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)] hidden sm:inline">
-            Space Habitat Studio
-          </span>
+          <div className="hidden md:block leading-tight">
+            <div className="text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)]">
+              Space Habitat Studio
+            </div>
+            <div className="text-[9.5px] font-mono-telemetry text-sky-700 hidden 2xl:block">
+              NASA-STD-3001 • HRP CAD
+            </div>
+          </div>
         </button>
 
         <div className="h-4 w-px bg-[var(--border-subtle)] hidden sm:block" />
 
-        <div className="hidden sm:flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
           <select
             aria-label="Habitat Preset"
             value={activePresetId}
             onChange={(e) => loadPreset(e.target.value)}
-            className="bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium rounded-md px-2 py-1 max-w-[140px] sm:max-w-[185px] xl:max-w-[235px] truncate outline-none focus:border-sky-600 cursor-pointer transition-colors"
+            className="bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium rounded-md px-2 py-1 max-w-[125px] sm:max-w-[175px] xl:max-w-[215px] truncate outline-none focus:border-sky-600 cursor-pointer transition-colors"
           >
             {HABITAT_PRESETS.map((p) => (
               <option key={p.id} value={p.id}>
@@ -113,7 +136,7 @@ export const TopBar: React.FC = () => {
           </button>
         </div>
 
-        <div className="hidden md:flex items-center border border-[var(--border-subtle)] rounded-md bg-[var(--surface-elevated)] overflow-hidden shrink-0">
+        <div className="flex items-center border border-[var(--border-subtle)] rounded-md bg-[var(--surface-elevated)] overflow-hidden shrink-0">
           <button
             type="button"
             onClick={undo}
@@ -142,7 +165,7 @@ export const TopBar: React.FC = () => {
             type="button"
             onClick={undoRuleFix}
             title={`Undo Fix: ${lastRuleFix.actionTaken}`}
-            className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer shrink-0"
+            className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer shrink-0"
           >
             <span>← Back (Undo Fix)</span>
           </button>
@@ -162,7 +185,7 @@ export const TopBar: React.FC = () => {
               type="button"
               aria-pressed={isActive}
               onClick={() => setViewportMode(opt.id)}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-all cursor-pointer ${
                 isActive
                   ? 'bg-white text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
@@ -176,12 +199,60 @@ export const TopBar: React.FC = () => {
         })}
       </nav>
 
-      {/* Right: Compact Compare, Solar Storm, Demo Tour, and Export Buttons */}
-      <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+      {/* Right: Simulate Drill, Snapshot, Compare, Solar Storm, Demo Tour, Export */}
+      <div className="flex items-center gap-1 whitespace-nowrap shrink-0">
+        {/* Interactive "What-If" Failure Simulator Dropdown + End Drill Pill */}
+        {activeDrill !== 'none' ? (
+          <button
+            type="button"
+            onClick={endDrill}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-colors cursor-pointer"
+            title="Exit What-If Failure Drill and restore nominal operations"
+          >
+            <XCircle className="w-3.5 h-3.5" />
+            <span>End Drill</span>
+          </button>
+        ) : (
+          <div className="hidden sm:flex items-center relative">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-600 absolute left-2 pointer-events-none" />
+            <select
+              aria-label="Simulate Drill"
+              value={activeDrill}
+              onChange={(e) => startDrill(e.target.value as DrillScenario)}
+              className="pl-6.5 pr-2 py-1 rounded-md text-xs font-medium bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none focus:border-sky-600 cursor-pointer transition-colors"
+            >
+              <option value="none">Simulate Drill…</option>
+              <option value="hull_breach">1. Micrometeorite Hull Breach</option>
+              <option value="eclss_failure">2. ECLSS Fan Failure (CO₂)</option>
+              <option value="solar_particle_event">3. Solar Particle Event (SPE)</option>
+            </select>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={handleSaveSnapshot}
+          title="Save Layout Snapshot for Compare Mode"
+          aria-label="Save Snapshot"
+          className="hidden md:flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+        >
+          {savedToast ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="text-emerald-700 font-semibold hidden 2xl:inline">Saved</span>
+            </>
+          ) : (
+            <>
+              <Camera className="w-3.5 h-3.5 text-sky-700" />
+              <span className="hidden 2xl:inline">Snapshot</span>
+            </>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => setActiveView(activeView === 'compare' ? 'studio' : 'compare')}
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+          className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             activeView === 'compare'
               ? 'bg-sky-50 text-sky-900 border-sky-300'
               : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
@@ -197,14 +268,14 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveView(activeView === 'weather' ? 'studio' : 'weather')}
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+          className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             activeView === 'weather'
               ? 'bg-sky-50 text-sky-900 border-sky-300'
               : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'
           }`}
         >
           <Flame className="w-3.5 h-3.5 text-amber-600" />
-          <span className="hidden lg:inline">Solar Storm</span>
+          <span className="hidden xl:inline">Solar Storm</span>
           <span
             className={`text-[10px] font-mono-telemetry font-semibold px-1.5 rounded-full border ${stormBadgeCls}`}
           >
@@ -215,7 +286,7 @@ export const TopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setJudgeTour(!judgeTourActive, 0)}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+          className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
             judgeTourActive
               ? 'bg-sky-600 text-white border-sky-700'
               : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border-[var(--border-subtle)]'

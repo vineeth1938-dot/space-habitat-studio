@@ -1,5 +1,5 @@
-import { HullGeometry, MissionConfig, ZoneNode } from '../types/habitat';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
+import { CustomZoneSpec, HullGeometry, MissionConfig, ZoneNode } from '../types/habitat';
+import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 
 export const GRID_STEP = 0.25;
 
@@ -67,6 +67,30 @@ export function getHullCornerRadius(hull: HullGeometry): number {
   if (hull.type === 'surface_dome') return hull.diameter / 2;
   if (hull.type === 'inflatable') return Math.min(hull.diameter * 0.24, 1.6);
   return Math.min(hull.diameter * 0.16, 0.9);
+}
+
+/**
+ * Computes the automatically snapped vertical inter-deck transfer hatch / ladder shaft
+ * aligned identically across Decks 1, 2, and 3 on multi-deck habitats.
+ */
+export function getVerticalTransferShaft(hull: HullGeometry): {
+  x: number;
+  y: number;
+  radiusM: number;
+} {
+  const { width, depth, wall } = getHullBounds(hull);
+  if (hull.type === 'surface_dome') {
+    return {
+      x: snapToGrid(width / 2),
+      y: snapToGrid(depth / 2),
+      radiusM: 0.55,
+    };
+  }
+  return {
+    x: snapToGrid(Math.min(width / 2, wall + 0.75)),
+    y: snapToGrid(depth / 2),
+    radiusM: 0.5,
+  };
 }
 
 /**
@@ -237,6 +261,18 @@ export function sanitizeZoneNode(
       ? obj.label.trim().slice(0, 60)
       : cat.label;
 
+  let customSpec: CustomZoneSpec | undefined;
+  if (obj.customSpec && typeof obj.customSpec === 'object') {
+    const cs = obj.customSpec as Record<string, unknown>;
+    customSpec = {
+      color: typeof cs.color === 'string' ? cs.color.slice(0, 24) : '#6366f1',
+      noiseEmitDba: clampFinite(Number(cs.noiseEmitDba ?? 48), 15, 90),
+      illuminanceLux: clampFinite(Number(cs.illuminanceLux ?? 250), 20, 800),
+      isWaterMassShield: Boolean(cs.isWaterMassShield),
+      shortLabel: typeof cs.shortLabel === 'string' ? cs.shortLabel.slice(0, 12) : undefined,
+    };
+  }
+
   return clampZoneToHull(
     {
       id,
@@ -250,6 +286,7 @@ export function sanitizeZoneNode(
       zHeight: typeof obj.zHeight === 'number' ? obj.zHeight : cat.defaultZHeight,
       rotation,
       locked: Boolean(obj.locked),
+      ...(customSpec ? { customSpec } : {}),
     },
     hull
   );
@@ -319,6 +356,12 @@ export function getRectOverlapArea(a: ZoneNode, b: ZoneNode): number {
   return ox * oy;
 }
 
+export function getHorizontalFootprintOverlapArea(a: ZoneNode, b: ZoneNode): number {
+  const ox = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+  const oy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+  return ox * oy;
+}
+
 export function getEdgeDistance2D(a: ZoneNode, b: ZoneNode): number {
   const dx = Math.max(0, Math.max(a.x - (b.x + b.width), b.x - (a.x + a.width)));
   const dy = Math.max(0, Math.max(a.y - (b.y + b.height), b.y - (a.y + a.height)));
@@ -382,8 +425,7 @@ export function computeHullMetrics(rawMission: MissionConfig, zones: ZoneNode[])
   let outfittingMassKg = 0;
   let equipmentVolumeM3 = 0;
   for (const z of zones) {
-    const cat = ZONE_CATALOG[z.type];
-    if (!cat) continue;
+    const cat = getZoneEffectiveCatalog(z);
     const zVol = Math.max(0, z.width * z.height * z.zHeight);
     equipmentVolumeM3 += zVol * cat.equipmentFraction;
     outfittingMassKg += zVol * cat.massDensityKgPerM3 * 0.38;
