@@ -3,7 +3,7 @@
 Interactive NASA-STD-3001 Space Habitat Interior Layout CAD, A* Egress Pathfinder, Constraint-Guided Auto-Optimizer, and Live NOAA GOES Solar-Flare Stress Test Studio.
 
 ## Publication status
-This is sanitized Stage 2: 2D/3D views, frosted UI and multi-deck placement, published as a child of sanitized Stage 1 in a private repository. A hosted deployment is not included. See PUBLICATION_PROVENANCE.md for original development dates and publication lineage.
+This is sanitized Stage 3: engineering workflows and persistent multi-deck fixes, published as a child of sanitized Stage 2 in a private repository. A hosted deployment is not included. See PUBLICATION_PROVENANCE.md for original development dates and publication lineage.
 
 ## Key Features
 - **Synchronized 2D SVG CAD & 3D WebGL Viewports**: `0.25m` grid snap, drag-and-drop placement, resizing, rotation, multi-deck floors, and camera presets (`Perspective`, `Top-Down`, `Cutaway`).

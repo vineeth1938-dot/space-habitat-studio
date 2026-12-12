@@ -1,4 +1,4 @@
-import { ZoneCatalogEntry, ZoneType } from '../types/habitat';
+import { ZoneCatalogEntry, ZoneNode, ZoneType } from '../types/habitat';
 
 export const ZONE_CATALOG: Record<ZoneType, ZoneCatalogEntry> = {
   crew_quarters: {
@@ -208,6 +208,48 @@ export const ZONE_CATALOG: Record<ZoneType, ZoneCatalogEntry> = {
     equipmentFraction: 0.88,
     massDensityKgPerM3: 210,
   },
+  custom: {
+    type: 'custom',
+    label: 'Custom Payload Bay',
+    shortLabel: 'CUSTOM',
+    description: 'User-defined mission payload, greenhouse, workshop, or specialized rack bay.',
+    defaultWidth: 2.0,
+    defaultHeight: 1.75,
+    minWidth: 1.0,
+    minHeight: 1.0,
+    defaultZHeight: 2.2,
+    color: '#6366f1',
+    accentColor: '#a5b4fc',
+    noiseEmitDba: 48,
+    illuminanceLux: 250,
+    isQuietZone: false,
+    isContaminationSource: false,
+    isContaminationSensitive: false,
+    isOccupied: true,
+    isEquipmentOnly: false,
+    isWaterMassShield: false,
+    equipmentFraction: 0.35,
+    massDensityKgPerM3: 165,
+  },
 };
 
-export const ZONE_TYPES_LIST: ZoneCatalogEntry[] = Object.values(ZONE_CATALOG);
+export const ZONE_TYPES_LIST: ZoneCatalogEntry[] = Object.values(ZONE_CATALOG).filter(
+  (e) => e.type !== 'custom'
+);
+
+export function getZoneEffectiveCatalog(zone: ZoneNode): ZoneCatalogEntry {
+  const base = ZONE_CATALOG[zone.type] ?? ZONE_CATALOG.stowage;
+  if (!zone.customSpec) return base;
+  return {
+    ...base,
+    color: zone.customSpec.color || base.color,
+    accentColor: zone.customSpec.color || base.accentColor,
+    noiseEmitDba: zone.customSpec.noiseEmitDba,
+    illuminanceLux: zone.customSpec.illuminanceLux,
+    isWaterMassShield: zone.customSpec.isWaterMassShield,
+    shortLabel:
+      zone.customSpec.shortLabel ||
+      zone.label.slice(0, 8).toUpperCase() ||
+      base.shortLabel,
+  };
+}

@@ -16,10 +16,11 @@ import {
   SplitSquareVertical,
   Sun,
   Video,
+  XCircle,
 } from 'lucide-react';
 import { EvaluationReport, LightingMode, MissionConfig, ZoneNode } from '../types/habitat';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
-import { clampFinite, getHullBounds } from '../engine/hullMath';
+import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
+import { clampFinite, getHullBounds, getVerticalTransferShaft } from '../engine/hullMath';
 import { resolveActiveWalkRoute, useHabitatStore } from '../store/habitatStore';
 
 interface Viewport3DProps {
@@ -192,6 +193,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const report = reportOverride ?? store.report;
   const lightingMode: LightingMode = readonly ? 'day' : store.lightingMode;
 
+  const sealedRects = useMemo(
+    () =>
+      !readonly && store.activeDrill === 'hull_breach' && store.breachRect
+        ? [store.breachRect]
+        : [],
+    [readonly, store.activeDrill, store.breachRect]
+  );
+
   const activeRoute = useMemo(
     () =>
       resolveActiveWalkRoute(
@@ -200,7 +209,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         report,
         readonly ? 0 : store.activeDeck,
         readonly ? null : store.walkPointA,
-        readonly ? null : store.walkPointB
+        readonly ? null : store.walkPointB,
+        sealedRects
       ),
     [
       mission,
@@ -210,6 +220,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       store.activeDeck,
       store.walkPointA,
       store.walkPointB,
+      sealedRects,
     ]
   );
 
@@ -1152,9 +1163,61 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     }
 
-    // 2. Cabin Decks, Active-Deck Highlight Rim, Inter-Deck Crew Shaft & Recessed LED Strips
+    // 2. Cabin Decks, Open Inter-Deck Transfer Hatch Cutouts, Active-Deck Rim & Recessed LED Strips
     const showOrientation = readonly ? true : store.showOrientationCues;
     const curActiveDeck = readonly ? 0 : store.activeDeck;
+    const transferShaft = hull.decks > 1 ? getVerticalTransferShaft(hull) : null;
+    const shaftX = transferShaft ? transferShaft.x - cx : 0;
+    const shaftZ = transferShaft ? transferShaft.y - cz : 0;
+    const hatchRadius = transferShaft ? transferShaft.radiusM + 0.05 : 0.55;
+
+    const createUpperDeckSlabWithHatch = (
+      spanX: number,
+      spanZ: number,
+      hx: number,
+      hz: number,
+      hr: number
+    ): THREE.BufferGeometry => {
+      const shape = new THREE.Shape();
+      if (hull.type === 'surface_dome') {
+        const domeR = Math.max(1.2, hull.diameter / 2 - hull.wallThickness);
+        shape.absarc(0, 0, domeR, 0, Math.PI * 2, false);
+      } else {
+        const hw = spanX / 2;
+        const hd = spanZ / 2;
+        shape.moveTo(-hw, -hd);
+        shape.lineTo(hw, -hd);
+        shape.lineTo(hw, hd);
+        shape.lineTo(-hw, hd);
+        shape.closePath();
+      }
+
+      // Cut physical circular inter-deck crew transfer hatch opening centered at (hx, hz)
+      const hole = new THREE.Path();
+      hole.absarc(hx, hz, hr, 0, Math.PI * 2, true);
+      shape.holes.push(hole);
+
+      const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: 0.08,
+        bevelEnabled: false,
+        curveSegments: 32,
+      });
+      // Rotate +90° around X so (sx, sy, sz in [0..0.08]) -> world (sx, -sz in [-0.08..0], sy)
+      extrudeGeo.rotateX(Math.PI / 2);
+
+      // Normalize planar UVs so sharedFloorTex tiles at the same scale as BoxGeometry
+      const uvAttr = extrudeGeo.attributes.uv;
+      const posAttr = extrudeGeo.attributes.position;
+      if (uvAttr && posAttr) {
+        for (let i = 0; i < uvAttr.count; i++) {
+          const wx = posAttr.getX(i);
+          const wz = posAttr.getZ(i);
+          uvAttr.setXY(i, (wx + spanX / 2) / Math.max(1, spanX), (wz + spanZ / 2) / Math.max(1, spanZ));
+        }
+        uvAttr.needsUpdate = true;
+      }
+      return extrudeGeo;
+    };
 
     for (let d = 0; d < hull.decks; d++) {
       // In overhead Top view on multi-deck hulls, hide upper decks above activeDeck so activeDeck is unobstructed
@@ -1164,9 +1227,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const floorSpanX = hullW - hull.wallThickness * 2;
       const floorSpanZ = hullD - hull.wallThickness * 2;
       const isCurrentDeck = d === curActiveDeck;
+      const hasHatchOpening = hull.decks > 1 && d > 0;
 
-      const floorGeo =
-        hull.type === 'surface_dome'
+      const floorGeo: THREE.BufferGeometry = hasHatchOpening
+        ? createUpperDeckSlabWithHatch(floorSpanX, floorSpanZ, shaftX, shaftZ, hatchRadius)
+        : hull.type === 'surface_dome'
           ? new THREE.CylinderGeometry(
               hull.diameter / 2 - hull.wallThickness,
               hull.diameter / 2 - hull.wallThickness,
@@ -1174,6 +1239,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               44
             )
           : new THREE.BoxGeometry(floorSpanX, 0.08, floorSpanZ);
+
       const makeSemiTranslucent = !isFP && hull.decks > 1 && !isCurrentDeck;
       const floorMat = new THREE.MeshStandardMaterial({
         color: isCurrentDeck && hull.decks > 1 ? 0x29384c : 0x2e3a4d,
@@ -1184,10 +1250,62 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         opacity: makeSemiTranslucent ? 0.68 : 1.0,
       });
       const floor = new THREE.Mesh(floorGeo, floorMat);
-      floor.position.set(0, yDeck - 0.04, 0);
+      // ExtrudeGeometry spans y in [-0.08..0] from yDeck; Box/Cylinder spans [-0.04..+0.04] around yDeck - 0.04
+      floor.position.set(0, hasHatchOpening ? yDeck : yDeck - 0.04, 0);
       group.add(floor);
       if (isCurrentDeck) {
         floorMeshesRef.current.push(floor);
+      }
+
+      // Engineered Brushed-Aluminum Transfer Hatch Coaming Collar & Safety LED Ring around upper-deck openings
+      if (hasHatchOpening && !isTop) {
+        const hatchRingMat = new THREE.MeshStandardMaterial({
+          color: 0x0ea5e9,
+          emissive: new THREE.Color(0x0284c7),
+          emissiveIntensity: 0.85,
+          roughness: 0.3,
+        });
+
+        // Cylindrical sleeve lining the open hatch wall
+        const sleeveGeo = new THREE.CylinderGeometry(
+          hatchRadius + 0.012,
+          hatchRadius + 0.012,
+          0.095,
+          36,
+          1,
+          true
+        );
+        const sleeveMat = new THREE.MeshStandardMaterial({
+          color: 0xcbd5e1,
+          roughness: 0.32,
+          metalness: 0.68,
+          side: THREE.DoubleSide,
+        });
+        const sleeve = new THREE.Mesh(sleeveGeo, sleeveMat);
+        sleeve.position.set(shaftX, yDeck - 0.04, shaftZ);
+        group.add(sleeve);
+
+        // Upper floor coaming rim & lower ceiling coaming rim
+        for (const rimOffsetY of [0.006, -0.082]) {
+          const coamingGeo = new THREE.TorusGeometry(hatchRadius + 0.022, 0.022, 10, 36);
+          coamingGeo.rotateX(Math.PI / 2);
+          const coaming = new THREE.Mesh(coamingGeo, brushedMetalMat);
+          coaming.position.set(shaftX, yDeck + rimOffsetY, shaftZ);
+          group.add(coaming);
+
+          const safetyLedGeo = new THREE.TorusGeometry(hatchRadius + 0.052, 0.01, 8, 36);
+          safetyLedGeo.rotateX(Math.PI / 2);
+          const safetyLed = new THREE.Mesh(safetyLedGeo, hatchRingMat);
+          safetyLed.position.set(shaftX, yDeck + (rimOffsetY > 0 ? 0.014 : -0.088), shaftZ);
+          group.add(safetyLed);
+        }
+      } else if (hull.decks > 1 && d === 0 && !isTop) {
+        // Subtle Deck 1 base anchor ring at bottom of transfer ladder
+        const baseRingGeo = new THREE.TorusGeometry(hatchRadius + 0.02, 0.018, 10, 36);
+        baseRingGeo.rotateX(Math.PI / 2);
+        const baseRing = new THREE.Mesh(baseRingGeo, brushedMetalMat);
+        baseRing.position.set(shaftX, 0.012, shaftZ);
+        group.add(baseRing);
       }
 
       // Active-Deck Sky-Blue Perimeter Highlight Trim on Multi-Deck Habitats
@@ -1219,22 +1337,33 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
 
-      // Subtle ISS/Skylab 0g Nadir Reference Guide along central corridor
+      // Subtle ISS/Skylab 0g Nadir Reference Guide along central corridor (trimmed clear of hatch opening)
       if (showOrientation) {
-        const nadirGeo = new THREE.BoxGeometry(floorSpanX * 0.9, 0.008, 0.16);
         const nadirMat = new THREE.MeshStandardMaterial({
           color: 0x0284c7,
           roughness: 0.4,
           metalness: 0.2,
         });
-        const nadirStripe = new THREE.Mesh(nadirGeo, nadirMat);
-        nadirStripe.position.set(0, yDeck + 0.005, 0);
-        group.add(nadirStripe);
+        if (hasHatchOpening && Math.abs(shaftZ) < 0.45) {
+          const segStart = Math.min(floorSpanX * 0.45, shaftX + hatchRadius + 0.14);
+          const segEnd = floorSpanX * 0.45;
+          if (segEnd - segStart > 0.35) {
+            const nadirGeo = new THREE.BoxGeometry(segEnd - segStart, 0.008, 0.16);
+            const nadirStripe = new THREE.Mesh(nadirGeo, nadirMat);
+            nadirStripe.position.set((segStart + segEnd) / 2, yDeck + 0.005, 0);
+            group.add(nadirStripe);
+          }
+        } else {
+          const nadirGeo = new THREE.BoxGeometry(floorSpanX * 0.9, 0.008, 0.16);
+          const nadirStripe = new THREE.Mesh(nadirGeo, nadirMat);
+          nadirStripe.position.set(0, yDeck + 0.005, 0);
+          group.add(nadirStripe);
+        }
       }
 
-      // Recessed Warm-White Indirect LED Ceiling Cove Strips + Cabin Point Lights
+      // Recessed Warm-White Indirect LED Ceiling Cove Strips + Overhead Handrail (trimmed clear of hatch)
       if (!isTop) {
-        for (const sideZ of [-0.62, 0.62]) {
+        for (const sideZ of [-0.66, 0.66]) {
           const stripGeo = new THREE.BoxGeometry(floorSpanX * 0.88, 0.032, 0.075);
           const strip = new THREE.Mesh(stripGeo, ledMat);
           strip.position.set(0, yDeck + deckHeight - 0.07, sideZ);
@@ -1247,31 +1376,49 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           group.add(bezel);
         }
 
-        // Overhead longitudinal crew translation handrail
-        const ceilingRailGeo = new THREE.CylinderGeometry(0.016, 0.016, floorSpanX * 0.84, 12);
-        ceilingRailGeo.rotateZ(Math.PI / 2);
-        const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
-        ceilingRail.position.set(0, yDeck + deckHeight - 0.14, 0);
-        group.add(ceilingRail);
+        // Overhead longitudinal crew translation handrail — stop short of upper hatch opening
+        const hasCeilingHatchAbove = hull.decks > 1 && d < hull.decks - 1 && Math.abs(shaftZ) < 0.5;
+        if (hasCeilingHatchAbove) {
+          const railStart = Math.min(floorSpanX * 0.42, shaftX + hatchRadius + 0.22);
+          const railEnd = floorSpanX * 0.42;
+          if (railEnd - railStart > 0.4) {
+            const ceilingRailGeo = new THREE.CylinderGeometry(
+              0.016,
+              0.016,
+              railEnd - railStart,
+              12
+            );
+            ceilingRailGeo.rotateZ(Math.PI / 2);
+            const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
+            ceilingRail.position.set((railStart + railEnd) / 2, yDeck + deckHeight - 0.14, 0);
+            group.add(ceilingRail);
+          }
+        } else {
+          const ceilingRailGeo = new THREE.CylinderGeometry(0.016, 0.016, floorSpanX * 0.84, 12);
+          ceilingRailGeo.rotateZ(Math.PI / 2);
+          const ceilingRail = new THREE.Mesh(ceilingRailGeo, brushedMetalMat);
+          ceilingRail.position.set(0, yDeck + deckHeight - 0.14, 0);
+          group.add(ceilingRail);
+        }
       }
     }
 
-    // Inter-Deck Crew Translation Ladder & Hatch Shaft when hull has 2..3 decks
+    // Inter-Deck Crew Translation Ladder & Hatch Shaft aligned cleanly through open hatches across Decks 1..3
     if (hull.decks > 1 && !isTop) {
-      const shaftH = hull.decks * deckHeight - 0.3;
-      const shaftX = -cx + hull.wallThickness + 0.55;
-      for (const railZ of [-0.26, 0.26]) {
+      const shaftTopY = (hull.decks - 1) * deckHeight + Math.min(1.15, deckHeight * 0.48);
+      const shaftH = Math.max(1.8, shaftTopY - 0.04);
+      for (const railZ of [-0.24, 0.24]) {
         const uprightGeo = new THREE.CylinderGeometry(0.018, 0.018, shaftH, 10);
         const upright = new THREE.Mesh(uprightGeo, brushedMetalMat);
-        upright.position.set(shaftX, shaftH / 2 + 0.1, railZ);
+        upright.position.set(shaftX, shaftH / 2 + 0.04, shaftZ + railZ);
         group.add(upright);
       }
-      const rungCount = Math.floor(shaftH / 0.35);
-      const rungGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.52, 8);
+      const rungCount = Math.floor((shaftH - 0.15) / 0.34);
+      const rungGeo = new THREE.CylinderGeometry(0.013, 0.013, 0.48, 10);
       rungGeo.rotateX(Math.PI / 2);
       for (let r = 1; r <= rungCount; r++) {
         const rung = new THREE.Mesh(rungGeo, handrailPostMat);
-        rung.position.set(shaftX, r * 0.35, 0);
+        rung.position.set(shaftX, r * 0.34, shaftZ);
         group.add(rung);
       }
     }
@@ -1288,7 +1435,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     for (const z of zones) {
       if (isTop && hull.decks > 1 && z.deck > curActiveDeck) continue;
       const isOnActiveDeck = z.deck === curActiveDeck;
-      const cat = ZONE_CATALOG[z.type] ?? ZONE_CATALOG.stowage;
+      const cat = getZoneEffectiveCatalog(z);
       const yBase = z.deck * deckHeight;
       const fullH = Math.min(z.zHeight, deckHeight - 0.12);
       // In Top/Orbit view, use 78% partition height with open ceiling so interior layout reads clearly
@@ -1578,22 +1725,49 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const bar = new THREE.Mesh(barGeo, brushedMetalMat);
         bar.position.set(0, 1.15, backZ * 0.35);
         bayGroup.add(bar);
-      } else if (z.type === 'medical' || z.type === 'storm_shelter') {
+      } else if (z.type === 'medical' || z.type === 'storm_shelter' || z.type === 'custom') {
         const couchGeo = new THREE.BoxGeometry(
           Math.min(1.45, z.width - 0.35),
-          0.42,
+          z.type === 'custom' ? 0.85 : 0.42,
           Math.min(0.68, z.height * 0.44)
         );
         const couchMat = new THREE.MeshStandardMaterial({
-          color: z.type === 'storm_shelter' ? 0xcbd5e1 : 0xe0f2fe,
-          roughness: 0.6,
+          color:
+            z.type === 'custom'
+              ? new THREE.Color(cat.color).lerp(new THREE.Color(0xe2e8f0), 0.55)
+              : z.type === 'storm_shelter'
+                ? 0xcbd5e1
+                : 0xe0f2fe,
+          roughness: 0.52,
+          metalness: z.type === 'custom' ? 0.22 : 0.05,
         });
         const couch = new THREE.Mesh(couchGeo, couchMat);
-        couch.position.set(0, 0.24, backZ * 0.45);
+        couch.position.set(0, z.type === 'custom' ? 0.45 : 0.24, backZ * 0.45);
         bayGroup.add(couch);
       }
 
       group.add(bayGroup);
+    }
+
+    // 3b. Micrometeorite Hull Breach 3D Red Containment Barrier when Drill Active
+    if (!readonly && store.activeDrill === 'hull_breach' && store.breachRect) {
+      const br = store.breachRect;
+      const brGeo = new THREE.BoxGeometry(br.width, deckHeight * 0.88, br.height);
+      const brMat = new THREE.MeshStandardMaterial({
+        color: 0xe11d48,
+        emissive: new THREE.Color(0xbe123c),
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: 0.32,
+        roughness: 0.4,
+      });
+      const brMesh = new THREE.Mesh(brGeo, brMat);
+      brMesh.position.set(
+        br.x + br.width / 2 - cx,
+        br.deck * deckHeight + deckHeight * 0.44,
+        br.y + br.height / 2 - cz
+      );
+      group.add(brMesh);
     }
 
     // 4. Subtle Glowing Emerald Floor Guide along Active A->B Path (+ Start A / Destination B Rings)
@@ -1677,6 +1851,50 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           group.add(segMesh);
         }
       }
+
+      // 3D Storm Shelter Egress Ribbons (Parity with backup-v1 + Solar Particle Event Drill)
+      const shelterMat = new THREE.MeshStandardMaterial({
+        color: 0x0ea5e9,
+        emissive: new THREE.Color(0x38bdf8),
+        emissiveIntensity: 0.7,
+        roughness: 0.3,
+      });
+      egressStripMaterialsRef.current.push(shelterMat);
+      for (const p of report.egress.shelterPaths) {
+        if (!p.reachable || p.points.length < 2) continue;
+        const yPos = p.deck * deckHeight + 0.011;
+        for (let i = 0; i < p.points.length - 1; i++) {
+          const a = p.points[i];
+          const b = p.points[i + 1];
+          const dx = b.x - a.x;
+          const dz = b.y - a.y;
+          const segLen = Math.hypot(dx, dz);
+          if (segLen < 0.02) continue;
+
+          const segGeo = new THREE.BoxGeometry(segLen + 0.02, 0.008, 0.032);
+          const segMesh = new THREE.Mesh(segGeo, shelterMat);
+          segMesh.position.set((a.x + b.x) / 2 - cx, yPos, (a.y + b.y) / 2 - cz);
+          segMesh.rotation.y = -Math.atan2(dz, dx);
+          group.add(segMesh);
+        }
+      }
+    }
+
+    // 5. 3D Overhead IMV Ventilation / CO2 Airflow Duct Ribbons (Parity with backup-v1)
+    if (!readonly && store.showAirflowOverlay) {
+      for (const af of report.airflowLinks ?? []) {
+        if (af.points.length < 2) continue;
+        const yPos = af.deck * deckHeight + deckHeight - 0.24;
+        const vecs = af.points.map((pt) => new THREE.Vector3(pt.x - cx, yPos, pt.y - cz));
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(vecs);
+        const lineMat = new THREE.LineBasicMaterial({
+          color: af.stagnantRisk ? 0xe11d48 : 0x0284c7,
+          transparent: true,
+          opacity: 0.8,
+        });
+        const line = new THREE.Line(lineGeo, lineMat);
+        group.add(line);
+      }
     }
   }, [
     mission,
@@ -1688,9 +1906,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     fullScreenWalk,
     pipMode,
     store.activeDeck,
+    store.activeDrill,
+    store.breachRect,
     store.selectedZoneId,
     store.highlightedZoneIds,
     store.showEgressOverlay,
+    store.showAirflowOverlay,
     store.showOrientationCues,
   ]);
 
@@ -1807,6 +2028,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             >
               {readinessBadge.text}
             </span>
+
+            {store.activeDrill !== 'none' && (
+              <button
+                type="button"
+                onClick={store.endDrill}
+                className="px-2.5 py-0.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <XCircle className="w-3 h-3" />
+                <span>End Drill</span>
+              </button>
+            )}
           </div>
 
           {/* 2. Top-Right Pill: "Orbit | Top | Cutaway | Snapshot" */}
@@ -1862,12 +2094,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         </>
       )}
 
-      {/* Compact Top-Right Camera Pill when in Split Mode */}
+      {/* Compact Top-Right Camera + Snapshot Pill when in Split Mode */}
       {!fullScreenWalk && !pipMode && !readonly && (
         <div className="absolute top-2.5 right-2.5 z-20 frosted-pill rounded-full px-1.5 py-0.5 flex items-center gap-0.5">
           {(
             [
-              { id: 'first_person', label: 'Cabin' },
+              { id: 'first_person', label: 'Crew Eye' },
               { id: 'perspective', label: 'Orbit' },
               { id: 'top', label: 'Top' },
               { id: 'cutaway', label: 'Cutaway' },
@@ -1887,6 +2119,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               {btn.label}
             </button>
           ))}
+          <div className="h-3 w-px bg-slate-300/80 mx-0.5" />
+          <button
+            type="button"
+            onClick={handleSnapshot}
+            title="Save Layout Snapshot"
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-900/6 inline-flex items-center gap-1 cursor-pointer"
+          >
+            {snapToast ? (
+              <Check className="w-3 h-3 text-emerald-600" />
+            ) : (
+              <Camera className="w-3 h-3" />
+            )}
+            <span className="hidden sm:inline">{snapToast ? 'Saved' : 'Snapshot'}</span>
+          </button>
         </div>
       )}
 

@@ -13,7 +13,29 @@ export type ZoneType =
   | 'medical'
   | 'airlock'
   | 'storm_shelter'
-  | 'stowage';
+  | 'stowage'
+  | 'custom';
+
+export type DrillScenario = 'none' | 'hull_breach' | 'eclss_failure' | 'solar_particle_event';
+
+export interface CustomZoneSpec {
+  color: string;
+  noiseEmitDba: number;
+  illuminanceLux: number;
+  isWaterMassShield: boolean;
+  shortLabel?: string;
+}
+
+export interface CustomZoneTemplate {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  noiseEmitDba: number;
+  illuminanceLux: number;
+  isWaterMassShield: boolean;
+  color: string;
+}
 
 export type Severity = 'CRITICAL' | 'WARNING' | 'PASS';
 
@@ -57,6 +79,7 @@ export interface ZoneNode {
   zHeight: number; // meters
   rotation: 0 | 90 | 180 | 270;
   locked?: boolean;
+  customSpec?: CustomZoneSpec;
 }
 
 export interface ZoneCatalogEntry {

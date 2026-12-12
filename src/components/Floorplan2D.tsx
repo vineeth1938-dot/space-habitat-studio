@@ -10,24 +10,28 @@ import {
   Trash2,
   Unlock,
   Wind,
+  XCircle,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { EvaluationReport, MissionConfig, ZoneNode, ZoneType } from '../types/habitat';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import {
   clampZoneToHull,
   getHullBounds,
   getHullCornerRadius,
   getRectOverlapArea,
+  getVerticalTransferShaft,
   isPointInsideHull,
   snapToGrid,
 } from '../engine/hullMath';
+import { evaluateCrewScheduleAtHour } from '../engine/crewSchedule';
 import {
   formatDeckLabel,
   resolveActiveWalkRoute,
   useHabitatStore,
 } from '../store/habitatStore';
+import { CrewScheduleBar, CrewScheduleToggleButton } from './CrewScheduleBar';
 import type { CrewEyePoseEvent } from './Viewport3D';
 
 interface Floorplan2DProps {
@@ -130,6 +134,12 @@ const PASTEL_PALETTE: Record<
     selectedFill: '#DAE4F0',
     border: '#64748B',
     accent: '#475569',
+  },
+  custom: {
+    fill: '#EEF2FF',
+    selectedFill: '#E0E7FF',
+    border: '#6366F1',
+    accent: '#4F46E5',
   },
 };
 
@@ -550,10 +560,22 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const handleDrop = (e: React.DragEvent) => {
     if (readonly) return;
     e.preventDefault();
+    const pt = clientToMeters(e.clientX, e.clientY);
+    const customTplId = e.dataTransfer.getData('application/x-habitat-custom-tpl');
+    if (customTplId) {
+      const tpl = store.customTemplates.find((t) => t.id === customTplId);
+      if (tpl) {
+        store.addCustomTemplateZone(
+          customTplId,
+          snapToGrid(pt.x - tpl.width / 2),
+          snapToGrid(pt.y - tpl.height / 2)
+        );
+      }
+      return;
+    }
     const type = e.dataTransfer.getData('application/x-habitat-zone') as ZoneType;
     if (!type || !ZONE_CATALOG[type]) return;
     const cat = ZONE_CATALOG[type];
-    const pt = clientToMeters(e.clientX, e.clientY);
     store.addZone(
       type,
       snapToGrid(pt.x - cat.defaultWidth / 2),
@@ -564,9 +586,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   const selectedZone = !readonly
     ? deckZones.find((z) => z.id === store.selectedZoneId) ?? null
     : null;
-  const selectedCat = selectedZone
-    ? ZONE_CATALOG[selectedZone.type] ?? ZONE_CATALOG.stowage
-    : null;
+  const selectedCat = selectedZone ? getZoneEffectiveCatalog(selectedZone) : null;
 
   const zoneSeverityMap = useMemo(() => {
     const map = new Map<string, 'CRITICAL' | 'WARNING'>();
@@ -601,6 +621,16 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     [report.stagnantZoneIds]
   );
 
+  const sealedRects = useMemo(
+    () =>
+      !readonly && store.activeDrill === 'hull_breach' && store.breachRect
+        ? [store.breachRect]
+        : [],
+    [readonly, store.activeDrill, store.breachRect]
+  );
+
+  const verticalShaft = useMemo(() => getVerticalTransferShaft(hull), [hull]);
+
   const activeRoute = useMemo(
     () =>
       resolveActiveWalkRoute(
@@ -609,9 +639,23 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         report,
         activeDeck,
         readonly ? null : store.walkPointA,
-        readonly ? null : store.walkPointB
+        readonly ? null : store.walkPointB,
+        sealedRects
       ),
-    [mission, zones, report, activeDeck, readonly, store.walkPointA, store.walkPointB]
+    [mission, zones, report, activeDeck, readonly, store.walkPointA, store.walkPointB, sealedRects]
+  );
+
+  const scheduleFrame = useMemo(
+    () =>
+      evaluateCrewScheduleAtHour(
+        hull,
+        zones,
+        report,
+        store.crewScheduleHour,
+        activeDeck,
+        sealedRects
+      ),
+    [hull, zones, report, store.crewScheduleHour, activeDeck, sealedRects]
   );
 
   const viewBox = `${(vbWidth - vbWidth / zoom) / 2 - pan.x} ${(vbHeight - vbHeight / zoom) / 2 - pan.y} ${vbWidth / zoom} ${vbHeight / zoom}`;
@@ -669,6 +713,17 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
           <filter id={`hull-shadow-${uid}`} x="-8%" y="-8%" width="116%" height="120%">
             <feDropShadow dx="0" dy="6" stdDeviation="10" floodColor="#0F172A" floodOpacity="0.07" />
           </filter>
+
+          <pattern
+            id={`breach-hatch-${uid}`}
+            width="10"
+            height="10"
+            patternTransform="rotate(45 0 0)"
+            patternUnits="userSpaceOnUse"
+          >
+            <rect width="10" height="10" fill="#FEE2E2" fillOpacity="0.82" />
+            <line x1="0" y1="0" x2="0" y2="10" stroke="#E11D48" strokeWidth="3.2" strokeOpacity="0.65" />
+          </pattern>
 
           {deckZones.map((z) => (
             <clipPath key={`clip-${z.id}`} id={`clip-${uid}-${z.id}`}>
@@ -933,10 +988,54 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
           />
         )}
 
+        {/* Multi-Deck Snapped Vertical Transfer Hatch / Ladder Alignment Indicator */}
+        {hull.decks > 1 && !compact && (
+          <g
+            pointerEvents="none"
+            transform={`translate(${toPx(verticalShaft.x)}, ${toPx(verticalShaft.y)})`}
+          >
+            <circle
+              r={verticalShaft.radiusM * PX_PER_M}
+              fill="#E0F2FE"
+              fillOpacity="0.55"
+              stroke="#0284C7"
+              strokeWidth="1.4"
+              strokeDasharray="4 3"
+            />
+            <circle
+              r={verticalShaft.radiusM * PX_PER_M * 0.55}
+              fill="#FFFFFF"
+              stroke="#0284C7"
+              strokeWidth="1.2"
+            />
+            <line x1="-18" y1="0" x2="18" y2="0" stroke="#0284C7" strokeWidth="0.9" strokeOpacity="0.5" />
+            <line x1="0" y1="-18" x2="0" y2="18" stroke="#0284C7" strokeWidth="0.9" strokeOpacity="0.5" />
+            <text
+              y="3"
+              textAnchor="middle"
+              fill="#0369A1"
+              fontSize="7.5"
+              fontWeight="800"
+              className="font-mono-telemetry"
+            >
+              ⇅D1–{hull.decks}
+            </text>
+          </g>
+        )}
+
         {/* Placed Habitat Zones (Active Deck at 100% Full Opacity) */}
         {deckZones.map((z) => {
-          const cat = ZONE_CATALOG[z.type] ?? ZONE_CATALOG.stowage;
-          const pastel = PASTEL_PALETTE[z.type] ?? PASTEL_PALETTE.stowage;
+          const cat = getZoneEffectiveCatalog(z);
+          const basePastel = PASTEL_PALETTE[z.type] ?? PASTEL_PALETTE.stowage;
+          const pastel =
+            z.type === 'custom' && z.customSpec?.color
+              ? {
+                  fill: `${z.customSpec.color}1C`,
+                  selectedFill: `${z.customSpec.color}30`,
+                  border: z.customSpec.color,
+                  accent: z.customSpec.color,
+                }
+              : basePastel;
           const isSelected = !readonly && store.selectedZoneId === z.id;
           const isHighlighted = !readonly && store.highlightedZoneIds.includes(z.id);
           const isBeingDragged = dragPreview?.zoneId === z.id;
@@ -1250,7 +1349,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
             {!compact &&
               mission.gravity === '0g' &&
               deckZones
-                .filter((z) => z.rotation !== 0 && ZONE_CATALOG[z.type]?.isOccupied)
+                .filter((z) => z.rotation !== 0 && getZoneEffectiveCatalog(z).isOccupied)
                 .map((z) => {
                   const zx = toPx(z.x) + 6;
                   const zy = toPx(z.y) + 8;
@@ -1277,6 +1376,141 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
                     </g>
                   );
                 })}
+          </g>
+        )}
+
+        {/* Interactive Drill Overlay: Micrometeorite Hull Breach (Red Hazard Hatching) */}
+        {!readonly &&
+          store.activeDrill === 'hull_breach' &&
+          store.breachRect &&
+          store.breachRect.deck === activeDeck && (
+            <g pointerEvents="none">
+              <rect
+                x={toPx(store.breachRect.x)}
+                y={toPx(store.breachRect.y)}
+                width={store.breachRect.width * PX_PER_M}
+                height={store.breachRect.height * PX_PER_M}
+                rx="6"
+                fill={`url(#breach-hatch-${uid})`}
+                stroke="#E11D48"
+                strokeWidth="2.5"
+              />
+              <g
+                transform={`translate(${toPx(store.breachRect.x + store.breachRect.width / 2)}, ${toPx(store.breachRect.y + store.breachRect.height / 2)})`}
+              >
+                <rect
+                  x="-54"
+                  y="-9"
+                  width="108"
+                  height="18"
+                  rx="4"
+                  fill="#BE123C"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.2"
+                />
+                <text
+                  y="3.5"
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="8.5"
+                  className="font-mono-telemetry font-bold"
+                >
+                  SEALED HULL BREACH
+                </text>
+              </g>
+            </g>
+          )}
+
+        {/* Interactive Drill Overlay: ECLSS Fan Failure Amber Dead-Air Pockets */}
+        {!readonly && store.activeDrill === 'eclss_failure' && (
+          <g pointerEvents="none">
+            {deckZones
+              .filter((z) => stagnantSet.has(z.id))
+              .map((z) => {
+                const zx = toPx(z.x);
+                const zy = toPx(z.y);
+                const zw = z.width * PX_PER_M;
+                const zh = z.height * PX_PER_M;
+                return (
+                  <g key={`fan-fail-${z.id}`}>
+                    <rect
+                      x={zx - 2}
+                      y={zy - 2}
+                      width={zw + 4}
+                      height={zh + 4}
+                      rx="6"
+                      fill="#FEF3C7"
+                      fillOpacity="0.42"
+                      stroke="#D97706"
+                      strokeWidth="2.2"
+                      strokeDasharray="5 3"
+                    />
+                    <rect
+                      x={zx + zw / 2 - 48}
+                      y={zy + zh - 17}
+                      width="96"
+                      height="14"
+                      rx="3"
+                      fill="#B45309"
+                    />
+                    <text
+                      x={zx + zw / 2}
+                      y={zy + zh - 7}
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize="8"
+                      className="font-mono-telemetry font-bold"
+                    >
+                      DEAD-AIR POCKET
+                    </text>
+                  </g>
+                );
+              })}
+          </g>
+        )}
+
+        {/* 24-Hour Crew Day-in-the-Life Animated Avatars & A* Transit Trails */}
+        {!readonly && !compact && store.crewScheduleOpen && (
+          <g pointerEvents="none">
+            {scheduleFrame.avatars
+              .filter((av) => av.deck === activeDeck)
+              .map((av) => (
+                <g key={`crew-av-${av.id}`}>
+                  {av.inTransit && av.transitTrail.length >= 2 && (
+                    <polyline
+                      points={av.transitTrail
+                        .map((pt) => `${toPx(pt.x)},${toPx(pt.y)}`)
+                        .join(' ')}
+                      fill="none"
+                      stroke={av.color}
+                      strokeWidth="2"
+                      strokeDasharray="4 4"
+                      strokeOpacity="0.65"
+                    />
+                  )}
+                  <g transform={`translate(${toPx(av.x)}, ${toPx(av.y)})`}>
+                    <circle
+                      r="11.5"
+                      fill={av.color}
+                      fillOpacity="0.18"
+                      stroke={av.color}
+                      strokeWidth="1"
+                      strokeOpacity="0.45"
+                    />
+                    <circle r="8" fill={av.color} stroke="#FFFFFF" strokeWidth="1.8" />
+                    <text
+                      y="3"
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize="8.5"
+                      fontWeight="800"
+                      className="font-mono-telemetry"
+                    >
+                      {av.callsign}
+                    </text>
+                  </g>
+                </g>
+              ))}
           </g>
         )}
 
@@ -1469,6 +1703,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
               {selectedZone.label}
             </span>
             <span className="hidden sm:inline text-[11px] font-mono-telemetry text-[var(--text-muted)]">
+              ({selectedZone.x.toFixed(2)}, {selectedZone.y.toFixed(2)}) •{' '}
               {selectedZone.width.toFixed(2)}×{selectedZone.height.toFixed(2)}m •{' '}
               {selectedZone.rotation}°
             </span>
@@ -1567,8 +1802,51 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         </div>
       )}
 
+      {/* Active "What-If" Emergency Drill Telemetry Banner + Prominent "End Drill" Pill */}
+      {!compact && !readonly && store.activeDrill !== 'none' && (
+        <div
+          role="status"
+          className="absolute top-12 lg:top-3 right-3 z-20 frosted-pill rounded-2xl px-3 py-2 flex items-center gap-2.5 text-xs border-rose-300 bg-rose-50/95 shadow-md max-w-[92vw]"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold text-rose-900">
+              {store.activeDrill === 'hull_breach'
+                ? 'DRILL: Micrometeorite Hull Breach (Click any bay to seal)'
+                : store.activeDrill === 'eclss_failure'
+                  ? `DRILL: ECLSS Fan Failure (${report.stagnantZoneIds.length} dead-air pockets)`
+                  : `DRILL: Solar Particle Event • Shelter Sprint ${
+                      report.egress.shelterReachable
+                        ? `${report.egress.worstShelterTimeSec}s (${report.egress.worstShelterDistanceM.toFixed(1)}m)`
+                        : 'UNREACHABLE'
+                    }`}
+            </div>
+            <div className="text-[10.5px] font-mono-telemetry text-rose-800">
+              {store.activeDrill === 'hull_breach'
+                ? report.egress.overallReachable
+                  ? `A* Rerouted • Max Airlock Egress ${report.egress.worstCaseDistanceM.toFixed(1)}m (${report.egress.worstCaseTimeSec}s)`
+                  : 'WARNING: Sealed breach blocks corridor egress!'
+                : store.activeDrill === 'eclss_failure'
+                  ? 'IMV ventilation span degraded to 3.2m — amber zones indicate ppCO₂ rise'
+                  : `3D Red Alert Active • Shielded Dose ${store.stormStress.shieldedDoseMsv} mSv / ${store.stormStress.acuteLimitMsv} mSv`}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={store.endDrill}
+            className="px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+          >
+            <XCircle className="w-3.5 h-3.5" />
+            <span>End Drill</span>
+          </button>
+        </div>
+      )}
+
+      {/* 24-Hour Crew Day-in-the-Life Scrubber Drawer */}
+      {!compact && !readonly && <CrewScheduleBar frame={scheduleFrame} />}
+
       {/* Floating "Reset A/B • Default Egress" Chip when Custom Walkthrough Points are Active */}
-      {!compact && !readonly && activeRoute.isCustom && (
+      {!compact && !readonly && activeRoute.isCustom && !store.crewScheduleOpen && (
         <div className="absolute bottom-12 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-2.5 py-1 flex items-center gap-2 text-[11px]">
           <span className="inline-flex items-center gap-1 font-mono-telemetry font-semibold text-emerald-800">
             <span>A→B</span>
@@ -1586,9 +1864,9 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         </div>
       )}
 
-      {/* Bottom-Center Floating "Egress | Airflow | Hazards" Pill (+ Multi-Deck Selector) */}
+      {/* Bottom-Center Floating "Egress | Airflow | Hazards | Crew Schedule" Pill */}
       {!compact && !readonly && (
-        <div className="absolute bottom-3 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5 sm:gap-1">
+        <div className="absolute bottom-3 left-2.5 sm:left-1/2 sm:-translate-x-1/2 z-10 frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5 sm:gap-1 max-w-[95vw] overflow-x-auto">
           {hull.decks > 1 && (
             <>
               <div role="group" aria-label="Deck Selector" className="flex items-center gap-0.5">
@@ -1655,51 +1933,57 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left Compact Zoom Pill (keeps bottom-right clear for Live 3D Corner PiP) */}
+      {/* Bottom-Left Compact Zoom + 24h Crew Schedule Pill (keeps bottom-right clear for Live 3D Corner PiP) */}
       {!compact && !readonly && (
-        <div className="hidden sm:flex absolute bottom-3 left-3 z-10 frosted-pill rounded-full px-1.5 py-1 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.55, Number((z * 0.85).toFixed(2))))}
-            className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            title="Zoom Out"
-            aria-label="Zoom Out"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-            className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-telemetry font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            title="Reset Zoom & Pan"
-            aria-label="Reset View"
-          >
-            {Math.round(zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(2.8, Number((z * 1.15).toFixed(2))))}
-            className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            title="Zoom In"
-            aria-label="Zoom In"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
-            className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            title="Fit Hull to Screen"
-            aria-label="Fit Hull"
-          >
-            <Maximize2 className="w-3 h-3" />
-          </button>
+        <div className="hidden sm:flex absolute bottom-3 left-3 z-10 items-center gap-1.5">
+          <div className="frosted-pill rounded-full px-1.5 py-1 flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.55, Number((z * 0.85).toFixed(2))))}
+              className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              title="Zoom Out"
+              aria-label="Zoom Out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-telemetry font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              title="Reset Zoom & Pan"
+              aria-label="Reset View"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2.8, Number((z * 1.15).toFixed(2))))}
+              className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              title="Zoom In"
+              aria-label="Zoom In"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              className="p-1 rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              title="Fit Hull to Screen"
+              aria-label="Fit Hull"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
+
+          <div className="frosted-pill rounded-full px-1 py-1 flex items-center">
+            <CrewScheduleToggleButton hasConflict={scheduleFrame.conflicts.length > 0} />
+          </div>
         </div>
       )}
     </div>

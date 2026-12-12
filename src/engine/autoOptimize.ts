@@ -3,14 +3,16 @@ import {
   clampZoneToHull,
   getDistance3D,
   getEdgeDistance2D,
+  getHorizontalFootprintOverlapArea,
   getHullBounds,
   getRectOverlapArea,
+  getVerticalTransferShaft,
   isRectInsideHull,
   sanitizeMissionConfig,
   snapToGrid,
 } from './hullMath';
 import { evaluateHabitat, HYGIENE_MIN_SEPARATION_M, SLEEP_NOISE_LIMIT_DBA } from './ruleEngine';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog } from '../data/zoneCatalog';
 
 export interface AutoOptimizeResult {
   zones: ZoneNode[];
@@ -55,6 +57,7 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
   const { hull } = mission;
   const { width, depth, deckHeight } = getHullBounds(hull);
   const midY = depth / 2;
+  const shaft = hull.decks > 1 ? getVerticalTransferShaft(hull) : null;
   let energy = 0;
 
   const sleepZones: ZoneNode[] = [];
@@ -70,6 +73,16 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
     if (z.type === 'storm_shelter') shelterZones.push(z);
     if (z.type === 'stowage' || z.type === 'eclss') massZones.push(z);
     if (z.type === 'eclss') eclssZones.push(z);
+
+    // Keep vertical inter-deck transfer hatch unobstructed across Decks 1..3
+    if (shaft) {
+      const nearX = Math.max(z.x, Math.min(shaft.x, z.x + z.width));
+      const nearY = Math.max(z.y, Math.min(shaft.y, z.y + z.height));
+      const dShaft = Math.hypot(shaft.x - nearX, shaft.y - nearY);
+      if (dShaft < shaft.radiusM + 0.15) {
+        energy += (shaft.radiusM + 0.15 - dShaft) * 420 + 260;
+      }
+    }
 
     // 0g local-vertical alignment preference (NASA-STD-3001 [V2 8011])
     if (mission.gravity === '0g' && z.rotation !== 0) {
@@ -106,10 +119,10 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
 
   for (let i = 0; i < zones.length; i++) {
     const a = zones[i];
-    const catA = ZONE_CATALOG[a.type];
+    const catA = getZoneEffectiveCatalog(a);
     for (let j = i + 1; j < zones.length; j++) {
       const b = zones[j];
-      const catB = ZONE_CATALOG[b.type];
+      const catB = getZoneEffectiveCatalog(b);
 
       const overlap = getRectOverlapArea(a, b);
       if (overlap > 0.001) {
@@ -118,13 +131,22 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
 
       const dist = getDistance3D(a, b, deckHeight);
 
-      // Acoustic check
+      // Acoustic check + Inter-Deck vertical vibration overlap check
       const checkAcoustic = (src: ZoneNode, tgt: ZoneNode, srcDba: number) => {
         const dEff = Math.max(0.8, dist + 0.5);
         const atten = src.deck !== tgt.deck ? 14 : dist >= 0.75 ? 8 : 3;
         const rec = srcDba - 20 * Math.log10(dEff) - atten;
         if (rec > SLEEP_NOISE_LIMIT_DBA) {
           energy += (rec - SLEEP_NOISE_LIMIT_DBA) * 32 + 95;
+        }
+        if (
+          Math.abs(src.deck - tgt.deck) === 1 &&
+          (src.type === 'exercise' || src.type === 'eclss' || (src.type === 'custom' && srcDba >= 62))
+        ) {
+          const vertOverlap = getHorizontalFootprintOverlapArea(src, tgt);
+          if (vertOverlap > 0.15) {
+            energy += vertOverlap * 95 + 140;
+          }
         }
       };
       if (catA.noiseEmitDba >= 60 && catB.isQuietZone) checkAcoustic(a, b, catA.noiseEmitDba);
@@ -184,7 +206,11 @@ function computeLayoutEnergy(mission: MissionConfig, zones: ZoneNode[]): number 
 
 /**
  * Constructive collision-free layout builder across all available hull decks.
- * Also exported for hull-type/deck-count transitions so zones never collapse onto each other.
+ * Two-pass multi-deck placement:
+ *  - Pass 1 places every movable room strictly on its assigned `z.deck` so rooms on
+ *    Deck 1, Deck 2, and Deck 3 are never wiped or flattened onto Deck 1.
+ *  - Pass 2 only runs for overflow rooms if a single deck physically ran out of floor space,
+ *    spilling excess rooms cleanly onto open active decks (`0 .. hull.decks - 1`).
  */
 export function buildStructuredCandidate(
   rawMission: MissionConfig,
@@ -219,63 +245,89 @@ export function buildStructuredCandidate(
 
   const locked = cloned.filter((z) => z.locked);
   const movable = cloned.filter((z) => !z.locked);
-  movable.sort((a, b) => (xOrder[a.type] ?? 5) - (xOrder[b.type] ?? 5));
 
   const placed: ZoneNode[] = [...locked];
+  const overflow: ZoneNode[] = [];
   const midY = depth / 2;
 
-  for (const z of movable) {
-    const deckOrder = [z.deck];
-    for (let d = 0; d < hull.decks; d++) {
-      if (d !== z.deck) deckOrder.push(d);
+  const findBestPoseOnDeck = (z: ZoneNode, d: number): ZoneNode | null => {
+    if (z.type === 'airlock') {
+      const ax = snapToGrid(width - wall - z.width - 0.25);
+      const ay = snapToGrid(midY - z.height / 2);
+      const airProbe: ZoneNode = { ...z, deck: d, x: ax, y: ay };
+      if (
+        isRectInsideHull(airProbe.x, airProbe.y, airProbe.width, airProbe.height, hull) &&
+        placed.every((p) => getRectOverlapArea(airProbe, p) <= 0.01)
+      ) {
+        return airProbe;
+      }
     }
 
     let bestPose: ZoneNode | null = null;
     let bestScore = Infinity;
 
-    for (const d of deckOrder) {
-      if (z.type === 'airlock') {
-        const ax = snapToGrid(width - wall - z.width - 0.25);
-        const ay = snapToGrid(midY - z.height / 2);
-        const airProbe: ZoneNode = { ...z, deck: d, x: ax, y: ay };
-        if (
-          isRectInsideHull(airProbe.x, airProbe.y, airProbe.width, airProbe.height, hull) &&
-          placed.every((p) => getRectOverlapArea(airProbe, p) <= 0.01)
-        ) {
-          bestPose = airProbe;
-          break;
-        }
-      }
-
-      // Candidate Y rows: prioritize top wall & bottom wall bands first, then scan full grid
-      const yCandidates: number[] = [
-        snapToGrid(wall + 0.25),
-        snapToGrid(depth - wall - z.height - 0.25),
-      ];
-      for (let gy = snapToGrid(wall + 0.25); gy <= depth - wall - z.height; gy += 0.5) {
-        yCandidates.push(snapToGrid(gy));
-      }
-
-      for (const sy of yCandidates) {
-        for (let tx = snapToGrid(wall + 0.25); tx <= width - wall - z.width; tx += 0.25) {
-          const sx = snapToGrid(tx);
-          if (!isRectInsideHull(sx, sy, z.width, z.height, hull)) continue;
-          const probe: ZoneNode = { ...z, deck: d, x: sx, y: sy };
-          if (placed.some((p) => getRectOverlapArea(probe, p) > 0.01)) continue;
-
-          const e = computeLayoutEnergy(mission, [...placed, probe]);
-          if (e < bestScore) {
-            bestScore = e;
-            bestPose = probe;
-          }
-        }
-      }
-
-      if (bestPose) break;
+    const yCandidates: number[] = [
+      snapToGrid(wall + 0.25),
+      snapToGrid(depth - wall - z.height - 0.25),
+    ];
+    for (let gy = snapToGrid(wall + 0.25); gy <= depth - wall - z.height; gy += 0.5) {
+      const sy = snapToGrid(gy);
+      if (!yCandidates.includes(sy)) yCandidates.push(sy);
     }
 
-    if (bestPose) {
-      Object.assign(z, bestPose);
+    for (const sy of yCandidates) {
+      for (let tx = snapToGrid(wall + 0.25); tx <= width - wall - z.width; tx += 0.25) {
+        const sx = snapToGrid(tx);
+        if (!isRectInsideHull(sx, sy, z.width, z.height, hull)) continue;
+        const probe: ZoneNode = { ...z, deck: d, x: sx, y: sy };
+        if (placed.some((p) => getRectOverlapArea(probe, p) > 0.01)) continue;
+
+        const e = computeLayoutEnergy(mission, [...placed, probe]);
+        if (e < bestScore) {
+          bestScore = e;
+          bestPose = probe;
+        }
+      }
+    }
+
+    return bestPose;
+  };
+
+  // Pass 1: Place every deck's own rooms on their assigned deck FIRST (Deck 1, Deck 2, Deck 3)
+  for (let d = 0; d < hull.decks; d++) {
+    const deckMovable = movable
+      .filter((z) => z.deck === d)
+      .sort((a, b) => (xOrder[a.type] ?? 5) - (xOrder[b.type] ?? 5));
+
+    for (const z of deckMovable) {
+      const nativePose = findBestPoseOnDeck(z, d);
+      if (nativePose) {
+        Object.assign(z, nativePose);
+        placed.push(z);
+      } else {
+        overflow.push(z);
+      }
+    }
+  }
+
+  // Pass 2: Only if a deck physically overflowed, spill excess rooms onto least-loaded open deck
+  for (const z of overflow) {
+    const otherDecks: number[] = [];
+    for (let d = 0; d < hull.decks; d++) {
+      if (d !== z.deck) otherDecks.push(d);
+    }
+    otherDecks.sort(
+      (a, b) =>
+        placed.filter((p) => p.deck === a).length - placed.filter((p) => p.deck === b).length
+    );
+
+    let spilled: ZoneNode | null = null;
+    for (const d of otherDecks) {
+      spilled = findBestPoseOnDeck(z, d);
+      if (spilled) break;
+    }
+    if (spilled) {
+      Object.assign(z, spilled);
     }
     placed.push(z);
   }
@@ -316,6 +368,23 @@ export function autoOptimizeLayout(
   const candidates: ZoneNode[][] = hasCollisionOrOob(mission, clampedStart)
     ? [structuredSeed]
     : [structuredSeed, clampedStart];
+
+  // If hull has multiple decks AND upper decks are completely empty while Deck 1 is crowded,
+  // also explore a clean multi-deck balanced seed (never touching layouts where user placed rooms on Deck 2/3)
+  const hasUpperDeckZones = clampedStart.some((z) => z.deck > 0);
+  if (hull.decks > 1 && !hasUpperDeckZones && clampedStart.length >= 6) {
+    const balancedInput = clampedStart.map((z) => {
+      if (z.locked) return { ...z };
+      if (z.type === 'exercise' || z.type === 'hygiene') {
+        return { ...z, deck: hull.decks - 1 };
+      }
+      if (z.type === 'galley' || z.type === 'medical') {
+        return { ...z, deck: Math.min(1, hull.decks - 1) };
+      }
+      return { ...z };
+    });
+    candidates.push(buildStructuredCandidate(mission, balancedInput));
+  }
 
   let bestZones = zones.map((z) => ({ ...z }));
   let bestReport = beforeReport;

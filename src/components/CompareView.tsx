@@ -5,13 +5,19 @@ import {
   Camera,
   CheckCircle2,
   Columns2,
+  Download,
   ExternalLink,
+  FileText,
   Minus,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import { LayoutSnapshot } from '../types/habitat';
 import { LIVE_SNAPSHOT_ID, useHabitatStore } from '../store/habitatStore';
+import {
+  downloadJudgeComparisonPng,
+  printJudgeComparisonPdf,
+} from '../utils/exportReport';
 import { Floorplan2D } from './Floorplan2D';
 import { Viewport3D } from './Viewport3D';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -85,6 +91,26 @@ export const CompareView: React.FC = () => {
 
   const leftReachable = leftSnap.report.egress.overallReachable;
   const rightReachable = rightSnap.report.egress.overallReachable;
+  const scoreDelta = rightSnap.report.score - leftSnap.report.score;
+  const leftOpenViolations = leftSnap.report.criticalCount + leftSnap.report.warningCount;
+  const rightOpenViolations = rightSnap.report.criticalCount + rightSnap.report.warningCount;
+  const violationsResolved = leftOpenViolations - rightOpenViolations;
+  const egressTimeSavedSec =
+    leftReachable && rightReachable
+      ? Number(
+          (
+            leftSnap.report.egress.worstCaseTimeSec -
+            rightSnap.report.egress.worstCaseTimeSec
+          ).toFixed(1)
+        )
+      : 0;
+  const volDeltaM3 = Number(
+    (rightSnap.report.grossVolumeM3 - leftSnap.report.grossVolumeM3).toFixed(1)
+  );
+  const massDeltaKg = rightSnap.report.estimatedMassKg - leftSnap.report.estimatedMassKg;
+  const costDeltaM = Number(
+    (rightSnap.report.estimatedLaunchCostM - leftSnap.report.estimatedLaunchCostM).toFixed(1)
+  );
   let egressSpecialDelta: MetricRow['specialDelta'] | undefined;
   if (!leftReachable && rightReachable) {
     egressSpecialDelta = { text: '✓ UNBLOCKED', tone: 'good' };
@@ -264,11 +290,118 @@ export const CompareView: React.FC = () => {
               3D Cabin
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => downloadJudgeComparisonPng(leftSnap, rightSnap)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--text-primary)] hover:bg-slate-800 text-white text-xs font-medium cursor-pointer transition-colors"
+            title="Download High-DPI Judge Summary Scorecard (PNG)"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download Judge Summary (PNG)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => printJudgeComparisonPdf(leftSnap, rightSnap)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium cursor-pointer transition-colors"
+            title="Print or Save Judge Summary as PDF"
+          >
+            <FileText className="w-3.5 h-3.5 text-sky-700" />
+            <span>PDF</span>
+          </button>
         </div>
       </div>
 
-      {/* Split-Screen Previews + Delta Table */}
+      {/* Split-Screen Previews + Judge Summary Card + Delta Table */}
       <div className="flex-1 flex flex-col overflow-y-auto p-4 gap-4">
+        {/* Upgraded "Before vs. After" Judge Comparison Card */}
+        <div
+          data-testid="judge-comparison-card"
+          className="bg-white border border-[var(--border-subtle)] rounded-2xl shadow-xs p-3.5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3"
+        >
+          <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Readiness Score Delta
+            </div>
+            <div className="mt-1 flex items-baseline gap-2 font-mono-telemetry">
+              <span className="text-lg font-bold text-[var(--text-primary)]">
+                {leftSnap.report.score} → {rightSnap.report.score}
+              </span>
+              <span
+                className={`text-xs font-bold px-1.5 py-0.2 rounded-full ${
+                  scoreDelta >= 0
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                {scoreDelta >= 0 ? '+' : ''}
+                {scoreDelta} pts
+              </span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
+              {leftSnap.name} vs {rightSnap.name}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Worst A* Egress &amp; Time Saved
+            </div>
+            <div className="mt-1 font-mono-telemetry text-base font-bold text-[var(--text-primary)]">
+              {!leftReachable && rightReachable ? (
+                <span className="text-emerald-700">
+                  UNBLOCKED → {rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (
+                  {rightSnap.report.egress.worstCaseTimeSec}s)
+                </span>
+              ) : rightReachable ? (
+                <span>
+                  {rightSnap.report.egress.worstCaseDistanceM.toFixed(1)}m (
+                  {rightSnap.report.egress.worstCaseTimeSec}s)
+                </span>
+              ) : (
+                <span className="text-rose-700">BLOCKED</span>
+              )}
+            </div>
+            <div className="text-[11px] font-mono-telemetry text-emerald-700 mt-0.5">
+              {!leftReachable && rightReachable
+                ? 'Restored 100% emergency corridor clearance'
+                : leftReachable && rightReachable
+                  ? `${egressTimeSavedSec >= 0 ? `${egressTimeSavedSec}s faster` : `${Math.abs(egressTimeSavedSec)}s slower`} vs Baseline (${leftSnap.report.egress.worstCaseTimeSec}s)`
+                  : 'Clear corridor to restore egress'}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Gross Vol / Mass / Launch Cost
+            </div>
+            <div className="mt-1 font-mono-telemetry text-sm font-bold text-[var(--text-primary)]">
+              {rightSnap.report.grossVolumeM3}m³ •{' '}
+              {(rightSnap.report.estimatedMassKg / 1000).toFixed(1)}t • $
+              {rightSnap.report.estimatedLaunchCostM}M
+            </div>
+            <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
+              ΔVol {volDeltaM3 >= 0 ? '+' : ''}
+              {volDeltaM3}m³ • ΔMass {massDeltaKg >= 0 ? '+' : ''}
+              {(massDeltaKg / 1000).toFixed(1)}t • ΔCost {costDeltaM >= 0 ? '+' : ''}
+              {costDeltaM}M
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[var(--surface-elevated)]/65 border border-[var(--border-subtle)]">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+              Violations Resolved
+            </div>
+            <div className="mt-1 font-mono-telemetry text-lg font-bold text-emerald-800">
+              {Math.max(0, violationsResolved)} Resolved
+            </div>
+            <div className="text-[11px] font-mono-telemetry text-[var(--text-secondary)] mt-0.5">
+              {leftOpenViolations} open → {rightOpenViolations} open ({rightSnap.report.criticalCount}{' '}
+              Crit)
+            </div>
+          </div>
+        </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {slots.map(({ slot, title, snap, deck, setDeck, accent, onSelect }) => (
             <div

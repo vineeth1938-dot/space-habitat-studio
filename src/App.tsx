@@ -9,6 +9,7 @@ import { CompareView } from './components/CompareView';
 import { SolarStormView } from './components/SolarStormView';
 import { JudgeTourBanner } from './components/JudgeTourBanner';
 import { AuditReportModal } from './components/AuditReportModal';
+import { CustomModuleModal } from './components/CustomModuleModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useHabitatStore } from './store/habitatStore';
 
@@ -219,6 +220,7 @@ export const App: React.FC = () => {
         )}
 
         <AuditReportModal />
+        <CustomModuleModal />
       </div>
     </ErrorBoundary>
   );

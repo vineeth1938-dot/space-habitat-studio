@@ -3,6 +3,7 @@ import { HABITAT_PRESETS } from '../../data/presets';
 import {
   clampZoneToHull,
   getRectOverlapArea,
+  getVerticalTransferShaft,
   isRectInsideHull,
   resolveDeckAndHullCollisions,
   sanitizeMissionConfig,
@@ -10,6 +11,7 @@ import {
 } from '../hullMath';
 import { evaluateHabitat, getRequiredNhvPerCrew } from '../ruleEngine';
 import { computePointToPointAStar, evaluateEgressAStar } from '../egressAStar';
+import { evaluateCrewScheduleAtHour } from '../crewSchedule';
 import { resolveActiveWalkRoute, useHabitatStore } from '../../store/habitatStore';
 import { autoOptimizeLayout } from '../autoOptimize';
 import {
@@ -653,5 +655,180 @@ describe('A* Egress, Auto-Optimize (<250ms), NOAA Parser & Export Report', () =>
       }
     }
     expect(useHabitatStore.getState().zones.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it('verifies Inter-Deck Acoustic rule + Apply Fix, What-If Drills, 24h Crew Schedule, and Custom Module Builder', () => {
+    // 1. Multi-Deck Vertical Transfer Shaft & Inter-Deck Acoustic Vibration Rule
+    useHabitatStore.getState().loadPreset('transhab-mars-inflatable');
+    const shaft = getVerticalTransferShaft(useHabitatStore.getState().mission.hull);
+    assertAllNumbersFinite(shaft);
+
+    // Place Exercise & ARED on Deck 1 directly above Crew Quarters 1-2 on Deck 0 (x=1.25, y=0.75)
+    const exOnDeck1 = useHabitatStore.getState().zones.find((z) => z.id === 'th-ex')!;
+    useHabitatStore.getState().commitZoneFrame(exOnDeck1.id, 1.25, 0.75, exOnDeck1.width, exOnDeck1.height);
+    const interDeckViolation = useHabitatStore
+      .getState()
+      .report.violations.find((v) => v.ruleCode === 'NASA-STD-3001-V2-6.6-ID');
+    expect(interDeckViolation).toBeDefined();
+
+    // One-click Apply Fix eliminates the inter-deck vibration overlap, and undoRuleFix restores it
+    useHabitatStore.getState().applyRuleFix(interDeckViolation!.id);
+    expect(
+      useHabitatStore
+        .getState()
+        .report.violations.some((v) => v.ruleCode === 'NASA-STD-3001-V2-6.6-ID')
+    ).toBe(false);
+    useHabitatStore.getState().undoRuleFix();
+    expect(
+      useHabitatStore
+        .getState()
+        .report.violations.some((v) => v.ruleCode === 'NASA-STD-3001-V2-6.6-ID')
+    ).toBe(true);
+
+    // 2. Interactive What-If Failure Simulator (Hull Breach, ECLSS Fan Failure, Solar Particle Event)
+    useHabitatStore.getState().loadPreset('iss-destiny-node');
+    useHabitatStore.getState().startDrill('hull_breach');
+    expect(useHabitatStore.getState().activeDrill).toBe('hull_breach');
+    expect(useHabitatStore.getState().breachRect).not.toBeNull();
+
+    useHabitatStore.getState().startDrill('eclss_failure');
+    expect(useHabitatStore.getState().activeDrill).toBe('eclss_failure');
+    expect(useHabitatStore.getState().report.stagnantZoneIds.length).toBeGreaterThan(0);
+
+    useHabitatStore.getState().startDrill('solar_particle_event');
+    expect(useHabitatStore.getState().lightingMode).toBe('emergency');
+    expect(useHabitatStore.getState().report.egress.worstShelterTimeSec).toBeGreaterThan(0);
+
+    useHabitatStore.getState().endDrill();
+    expect(useHabitatStore.getState().activeDrill).toBe('none');
+    expect(useHabitatStore.getState().lightingMode).toBe('day');
+
+    // 3. 24-Hour Crew Day-in-the-Life Schedule + Noise Conflict Detection
+    useHabitatStore.getState().loadPreset('cramped-faulty-baseline');
+    const stFaulty = useHabitatStore.getState();
+    const frame21 = evaluateCrewScheduleAtHour(
+      stFaulty.mission.hull,
+      stFaulty.zones,
+      stFaulty.report,
+      21.0,
+      0
+    );
+    expect(frame21.avatars).toHaveLength(4);
+    expect(frame21.conflicts.length).toBeGreaterThan(0);
+
+    // 4. Custom Module Builder (H2O Shielding + Custom Noise/Lighting/Dimensions)
+    useHabitatStore.getState().loadPreset('iss-destiny-node');
+    useHabitatStore.getState().createCustomModule(
+      {
+        label: 'Hydroponic Water Greenhouse',
+        width: 2.0,
+        height: 1.5,
+        noiseEmitDba: 44,
+        illuminanceLux: 420,
+        isWaterMassShield: true,
+        color: '#10b981',
+      },
+      true
+    );
+    const customPlaced = useHabitatStore
+      .getState()
+      .zones.find((z) => z.type === 'custom' && z.label.includes('Hydroponic'));
+    expect(customPlaced).toBeDefined();
+    expect(customPlaced!.customSpec?.isWaterMassShield).toBe(true);
+  });
+
+  it('preserves 3-deck rooms across 2D/3D/Split view switches, Auto-Optimize, and Audit Apply Fix + Undo Fix', () => {
+    // Start from 1-deck faulty baseline, upgrade hull to 3 decks, and add rooms on Deck 2 & Deck 3
+    useHabitatStore.getState().loadPreset('cramped-faulty-baseline');
+    useHabitatStore.getState().updateHull({ decks: 3, diameter: 7.2, length: 14.0 });
+    expect(useHabitatStore.getState().mission.hull.decks).toBe(3);
+
+    // Place rooms on Deck 2 (index 1)
+    useHabitatStore.getState().setActiveDeck(1);
+    useHabitatStore.getState().addZone('crew_quarters');
+    const deck2QuarterId = useHabitatStore.getState().selectedZoneId!;
+    useHabitatStore.getState().addZone('galley');
+    const deck2GalleyId = useHabitatStore.getState().selectedZoneId!;
+
+    // Place rooms on Deck 3 (index 2)
+    useHabitatStore.getState().setActiveDeck(2);
+    useHabitatStore.getState().addZone('medical');
+    const deck3MedId = useHabitatStore.getState().selectedZoneId!;
+    useHabitatStore.getState().addZone('stowage');
+    const deck3StowId = useHabitatStore.getState().selectedZoneId!;
+
+    const totalBefore = useHabitatStore.getState().zones.length;
+
+    // 1. Switch across 2D CAD -> 3D Walk -> Split -> 2D CAD: 3 decks & all rooms on D1/D2/D3 must survive
+    for (const mode of ['3d', 'split', '2d', '3d', '2d'] as const) {
+      useHabitatStore.getState().setViewportMode(mode);
+      const cur = useHabitatStore.getState();
+      expect(cur.mission.hull.decks).toBe(3);
+      expect(cur.activeDeck).toBe(2);
+      expect(cur.zones.length).toBe(totalBefore);
+      expect(cur.zones.find((z) => z.id === deck2QuarterId)?.deck).toBe(1);
+      expect(cur.zones.find((z) => z.id === deck2GalleyId)?.deck).toBe(1);
+      expect(cur.zones.find((z) => z.id === deck3MedId)?.deck).toBe(2);
+      expect(cur.zones.find((z) => z.id === deck3StowId)?.deck).toBe(2);
+    }
+
+    // 2. Run Auto-Optimize Layout: must preserve 3 decks and keep Deck 2 & Deck 3 rooms on their decks!
+    useHabitatStore.getState().runAutoOptimize();
+    const afterOpt = useHabitatStore.getState();
+    expect(afterOpt.mission.hull.decks).toBe(3);
+    expect(afterOpt.activeDeck).toBe(2);
+    expect(afterOpt.zones.length).toBe(totalBefore);
+    expect(afterOpt.zones.find((z) => z.id === deck2QuarterId)?.deck).toBe(1);
+    expect(afterOpt.zones.find((z) => z.id === deck2GalleyId)?.deck).toBe(1);
+    expect(afterOpt.zones.find((z) => z.id === deck3MedId)?.deck).toBe(2);
+    expect(afterOpt.zones.find((z) => z.id === deck3StowId)?.deck).toBe(2);
+
+    // Undo optimization -> exact state restored, still 3 decks
+    afterOpt.revertOptimization();
+    expect(useHabitatStore.getState().mission.hull.decks).toBe(3);
+
+    // 3. Audit Apply Fix on Deck 1 violation MUST NOT move, flatten, or erase Deck 2 or Deck 3 rooms!
+    const d2SnapBefore = structuredClone(
+      useHabitatStore.getState().zones.filter((z) => z.deck === 1)
+    );
+    const d3SnapBefore = structuredClone(
+      useHabitatStore.getState().zones.filter((z) => z.deck === 2)
+    );
+
+    const acousticIssue = useHabitatStore
+      .getState()
+      .report.violations.find((v) => v.category === 'ACOUSTIC' && v.severity !== 'PASS')!;
+    expect(acousticIssue).toBeDefined();
+
+    useHabitatStore.getState().applyRuleFix(acousticIssue.id);
+    const afterFix = useHabitatStore.getState();
+    expect(afterFix.mission.hull.decks).toBe(3);
+    expect(afterFix.activeDeck).toBe(2); // Stayed on user's active Deck 3!
+    expect(afterFix.zones.filter((z) => z.deck === 1)).toEqual(d2SnapBefore);
+    expect(afterFix.zones.filter((z) => z.deck === 2)).toEqual(d3SnapBefore);
+
+    // Also test Apply Fix on a violation directly on Deck 2 (e.g. circadian spill / overlap on Deck 2):
+    // must fix it ON Deck 2 without pulling Deck 2 rooms down to Deck 1!
+    const cq2 = useHabitatStore.getState().zones.find((z) => z.id === deck2QuarterId)!;
+    const gal2 = useHabitatStore.getState().zones.find((z) => z.id === deck2GalleyId)!;
+    useHabitatStore.getState().commitZoneFrame(gal2.id, cq2.x + 0.5, cq2.y, gal2.width, gal2.height);
+    const overlapIssue = useHabitatStore
+      .getState()
+      .report.violations.find((v) => v.id === 'geom-overlap')!;
+    expect(overlapIssue).toBeDefined();
+
+    useHabitatStore.getState().applyRuleFix('geom-overlap');
+    const afterOverlapFix = useHabitatStore.getState();
+    expect(afterOverlapFix.zones.find((z) => z.id === deck2QuarterId)?.deck).toBe(1);
+    expect(afterOverlapFix.zones.find((z) => z.id === deck2GalleyId)?.deck).toBe(1);
+    expect(afterOverlapFix.zones.filter((z) => z.deck === 2)).toEqual(d3SnapBefore);
+    expect(
+      afterOverlapFix.report.violations.some((v) => v.id === 'geom-overlap')
+    ).toBe(false);
+
+    // Back (Undo Fix) restores exact colliding snapshot with Deck 2 & Deck 3 intact
+    afterOverlapFix.undoRuleFix();
+    expect(useHabitatStore.getState().zones.find((z) => z.id === deck2GalleyId)?.deck).toBe(1);
+    expect(useHabitatStore.getState().zones.filter((z) => z.deck === 2)).toEqual(d3SnapBefore);
   });
 });

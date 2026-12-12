@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import {
   AppliedRuleFixSummary,
+  CustomZoneTemplate,
+  DrillScenario,
   EgressPoint,
   EvaluationReport,
   HullGeometry,
@@ -15,12 +17,13 @@ import {
   ZoneType,
 } from '../types/habitat';
 import { HABITAT_PRESETS } from '../data/presets';
-import { ZONE_CATALOG } from '../data/zoneCatalog';
+import { getZoneEffectiveCatalog, ZONE_CATALOG } from '../data/zoneCatalog';
 import { evaluateHabitat } from '../engine/ruleEngine';
 import { autoOptimizeLayout } from '../engine/autoOptimize';
 import { applyTargetedRuleFix } from '../engine/targetedFix';
 import {
   computePointToPointAStar,
+  SealedHazardRect,
   snapPointToWalkableFloor,
 } from '../engine/egressAStar';
 import {
@@ -45,6 +48,7 @@ export type MobileDrawer = 'none' | 'left' | 'right';
 export const LIVE_SNAPSHOT_ID = '__live__';
 
 const SNAPSHOT_STORAGE_KEY = 'shs_carbon4_snapshots_v1';
+export const WORKSPACE_STORAGE_KEY = 'shs_frosted_live_workspace_v1';
 
 interface HistoryEntry {
   mission: MissionConfig;
@@ -80,10 +84,12 @@ export function resolveActiveWalkRoute(
   report: EvaluationReport,
   activeDeck: number,
   walkPointA: EgressPoint | null,
-  walkPointB: EgressPoint | null
+  walkPointB: EgressPoint | null,
+  sealedRects: SealedHazardRect[] = []
 ): ActiveWalkRoute {
   const { width, depth, wall } = getHullBounds(mission.hull);
   const deckZones = zones.filter((z) => z.deck === activeDeck);
+  const deckHazards = sealedRects.filter((h) => h.deck === activeDeck);
 
   // Default A -> B derived from longest reachable A* egress path on active deck (or corridor spine)
   const deckReachable = report.egress.airlockPaths
@@ -92,14 +98,20 @@ export function resolveActiveWalkRoute(
 
   const fallbackA: EgressPoint =
     deckReachable[0]?.points[0] ??
-    snapPointToWalkableFloor(mission.hull, deckZones, wall + 0.9, depth / 2) ?? {
+    snapPointToWalkableFloor(mission.hull, deckZones, wall + 0.9, depth / 2, deckHazards) ?? {
       x: Number((wall + 0.9).toFixed(2)),
       y: Number((depth / 2).toFixed(2)),
     };
 
   const fallbackB: EgressPoint =
     deckReachable[0]?.points[deckReachable[0].points.length - 1] ??
-    snapPointToWalkableFloor(mission.hull, deckZones, width - wall - 1.2, depth / 2) ?? {
+    snapPointToWalkableFloor(
+      mission.hull,
+      deckZones,
+      width - wall - 1.2,
+      depth / 2,
+      deckHazards
+    ) ?? {
       x: Number((width - wall - 1.2).toFixed(2)),
       y: Number((depth / 2).toFixed(2)),
     };
@@ -115,7 +127,13 @@ export function resolveActiveWalkRoute(
         distanceM: deckReachable[0].distanceM,
       };
     }
-    const spine = computePointToPointAStar(mission.hull, deckZones, fallbackA, fallbackB);
+    const spine = computePointToPointAStar(
+      mission.hull,
+      deckZones,
+      fallbackA,
+      fallbackB,
+      deckHazards
+    );
     return {
       isCustom: false,
       pointA: fallbackA,
@@ -128,7 +146,7 @@ export function resolveActiveWalkRoute(
 
   const effA = walkPointA ?? fallbackA;
   const effB = walkPointB ?? fallbackB;
-  const custom = computePointToPointAStar(mission.hull, deckZones, effA, effB);
+  const custom = computePointToPointAStar(mission.hull, deckZones, effA, effB, deckHazards);
   return {
     isCustom: true,
     pointA: effA,
@@ -169,6 +187,20 @@ export interface HabitatState {
   judgeTourStep: 0 | 1 | 2 | 3;
   auditModalOpen: boolean;
 
+  // Interactive "What-If" Failure Simulator
+  activeDrill: DrillScenario;
+  breachedZoneId: string | null;
+  breachRect: SealedHazardRect | null;
+
+  // 24-Hour Crew Day-in-the-Life Schedule
+  crewScheduleOpen: boolean;
+  crewScheduleHour: number;
+  crewSchedulePlaying: boolean;
+
+  // Custom Zone Builder
+  customTemplates: CustomZoneTemplate[];
+  customModalOpen: boolean;
+
   past: HistoryEntry[];
   future: HistoryEntry[];
   lastOptimization: OptimizationSummary | null;
@@ -204,7 +236,7 @@ export interface HabitatState {
   deleteZone: (id: string) => void;
   clearAllZones: () => void;
   selectZone: (id: string | null) => void;
-  highlightZones: (ids: string[]) => void;
+  highlightZones: (ids: string[], switchDeck?: boolean) => void;
   setWalkPointA: (x: number, y: number) => void;
   setWalkPointB: (x: number, y: number) => void;
   resetWalkPoints: () => void;
@@ -230,6 +262,17 @@ export interface HabitatState {
   applyRuleFix: (violationId: string) => void;
   undoRuleFix: () => void;
   dismissRuleFix: () => void;
+  startDrill: (scenario: DrillScenario) => void;
+  endDrill: () => void;
+  setCrewScheduleOpen: (open: boolean) => void;
+  setCrewScheduleHour: (hour: number) => void;
+  setCrewSchedulePlaying: (playing: boolean) => void;
+  setCustomModalOpen: (open: boolean) => void;
+  createCustomModule: (
+    input: Omit<CustomZoneTemplate, 'id'>,
+    placeNow?: boolean
+  ) => CustomZoneTemplate;
+  addCustomTemplateZone: (templateId: string, x?: number, y?: number) => void;
   saveSnapshot: (customName?: string) => LayoutSnapshot;
   deleteSnapshot: (id: string) => void;
   loadSnapshotIntoStudio: (id: string) => void;
@@ -331,14 +374,155 @@ function persistSnapshots(snapshots: LayoutSnapshot[]) {
 
 const initialSnapshots = loadPersistedSnapshots();
 
+interface PersistedWorkspaceState {
+  activePresetId: string;
+  mission: MissionConfig;
+  zones: ZoneNode[];
+  activeDeck: number;
+  customTemplates: CustomZoneTemplate[];
+}
+
+function sanitizeCustomTemplate(raw: unknown, idx: number): CustomZoneTemplate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 36) : '';
+  if (!label) return null;
+  return {
+    id:
+      typeof obj.id === 'string' && obj.id.trim().length > 0
+        ? obj.id.trim().slice(0, 64)
+        : `ctpl-restored-${idx}`,
+    label,
+    width: Math.max(1.0, Math.min(6.0, snapToGrid(Number(obj.width ?? 2.0)))),
+    height: Math.max(1.0, Math.min(5.0, snapToGrid(Number(obj.height ?? 1.75)))),
+    noiseEmitDba: Math.round(Math.max(20, Math.min(85, Number(obj.noiseEmitDba ?? 46)))),
+    illuminanceLux: Math.round(Math.max(25, Math.min(750, Number(obj.illuminanceLux ?? 250)))),
+    isWaterMassShield: Boolean(obj.isWaterMassShield),
+    color: typeof obj.color === 'string' && obj.color.trim() ? obj.color.slice(0, 24) : '#6366f1',
+  };
+}
+
+function loadPersistedWorkspace(): PersistedWorkspaceState | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.mission || !Array.isArray(parsed.zones)) {
+      return null;
+    }
+    const mission = sanitizeMissionConfig(parsed.mission as MissionConfig);
+    const zones = (parsed.zones as unknown[])
+      .map((z, idx) => sanitizeZoneNode(z, mission.hull, idx))
+      .filter((z): z is ZoneNode => z !== null);
+    if (zones.length === 0 && (parsed.zones as unknown[]).length > 0) return null;
+
+    const presetIdRaw = typeof parsed.activePresetId === 'string' ? parsed.activePresetId : '';
+    const activePresetId = HABITAT_PRESETS.some((p) => p.id === presetIdRaw)
+      ? presetIdRaw
+      : initialPreset.id;
+    const activeDeck = Math.max(
+      0,
+      Math.min(mission.hull.decks - 1, Math.round(Number(parsed.activeDeck ?? 0) || 0))
+    );
+    const customTemplates = Array.isArray(parsed.customTemplates)
+      ? (parsed.customTemplates as unknown[])
+          .map((tpl, idx) => sanitizeCustomTemplate(tpl, idx))
+          .filter((t): t is CustomZoneTemplate => t !== null)
+      : [];
+
+    return {
+      activePresetId,
+      mission,
+      zones,
+      activeDeck,
+      customTemplates,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistWorkspace(ws: PersistedWorkspaceState) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(ws));
+  } catch {
+    // Ignore storage quota or private-mode errors cleanly
+  }
+}
+
+const restoredWorkspace = loadPersistedWorkspace();
+const bootPresetId = restoredWorkspace?.activePresetId ?? initialPreset.id;
+const bootMission = restoredWorkspace?.mission ?? initialMission;
+const bootZones = restoredWorkspace?.zones ?? initialZones;
+const bootActiveDeck = restoredWorkspace?.activeDeck ?? 0;
+const bootCustomTemplates = restoredWorkspace?.customTemplates ?? [];
+const bootReport = restoredWorkspace
+  ? evaluateHabitat(bootMission, bootZones)
+  : initialReport;
+const bootStormStress = restoredWorkspace
+  ? evaluateStormShelterStress(bootMission, bootZones, bootReport, initialWeather)
+  : initialStormStress;
+
 function recompute(
   mission: MissionConfig,
   zones: ZoneNode[],
-  weather: SpaceWeatherTelemetry
+  weather: SpaceWeatherTelemetry,
+  activeDrill: DrillScenario = 'none',
+  breachRect: SealedHazardRect | null = null
 ) {
-  const report = evaluateHabitat(mission, zones);
+  const report = evaluateHabitat(mission, zones, {
+    sealedRects: activeDrill === 'hull_breach' && breachRect ? [breachRect] : [],
+    eclssFanFailure: activeDrill === 'eclss_failure',
+  });
   const stormStress = evaluateStormShelterStress(mission, zones, report, weather);
   return { report, stormStress };
+}
+
+function buildBreachSealRect(
+  mission: MissionConfig,
+  zones: ZoneNode[],
+  activeDeck: number,
+  selectedZoneId: string | null
+): { zoneId: string | null; rect: SealedHazardRect } {
+  const { width, depth, wall } = getHullBounds(mission.hull);
+  const deckZones = zones.filter((z) => z.deck === activeDeck);
+  const picked =
+    (selectedZoneId ? deckZones.find((z) => z.id === selectedZoneId) : null) ??
+    deckZones.find((z) => z.type !== 'airlock' && z.type !== 'crew_quarters') ??
+    null;
+
+  if (picked) {
+    // Seal the breached compartment plus a 0.65m corridor pressure-door apron so A* routes around it
+    const towardsMid = picked.y + picked.height / 2 < depth / 2 ? 0.65 : -0.65;
+    const minY = Math.max(wall + 0.1, Math.min(picked.y, picked.y + towardsMid));
+    const maxY = Math.min(
+      depth - wall - 0.1,
+      Math.max(picked.y + picked.height, picked.y + picked.height + towardsMid)
+    );
+    return {
+      zoneId: picked.id,
+      rect: {
+        deck: activeDeck,
+        x: snapToGrid(picked.x),
+        y: snapToGrid(minY),
+        width: snapToGrid(picked.width),
+        height: snapToGrid(Math.max(1.0, maxY - minY)),
+      },
+    };
+  }
+
+  return {
+    zoneId: null,
+    rect: {
+      deck: activeDeck,
+      x: snapToGrid(width * 0.45),
+      y: snapToGrid(depth * 0.5 - 0.5),
+      width: 1.5,
+      height: 1.0,
+    },
+  };
 }
 
 function pushHistory(state: HabitatState): HistoryEntry[] {
@@ -388,12 +572,12 @@ function findOpenPlacement(
 }
 
 export const useHabitatStore = create<HabitatState>((set, get) => ({
-  activePresetId: initialPreset.id,
-  mission: initialMission,
-  zones: initialZones,
-  report: initialReport,
+  activePresetId: bootPresetId,
+  mission: bootMission,
+  zones: bootZones,
+  report: bootReport,
 
-  activeDeck: 0,
+  activeDeck: bootActiveDeck,
   activeView: 'studio',
   viewportMode: '2d',
   leftSidebarCollapsed: false,
@@ -417,6 +601,17 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   judgeTourStep: 0,
   auditModalOpen: false,
 
+  activeDrill: 'none',
+  breachedZoneId: null,
+  breachRect: null,
+
+  crewScheduleOpen: false,
+  crewScheduleHour: 21.0,
+  crewSchedulePlaying: false,
+
+  customTemplates: bootCustomTemplates,
+  customModalOpen: false,
+
   past: [],
   future: [],
   lastOptimization: null,
@@ -427,7 +622,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   weather: initialWeather,
   weatherLoading: false,
-  stormStress: initialStormStress,
+  stormStress: bootStormStress,
 
   loadPreset: (presetId) => {
     const preset = HABITAT_PRESETS.find((p) => p.id === presetId);
@@ -436,17 +631,39 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const mission = sanitizeMissionConfig(structuredClone(preset.mission));
     const zones = structuredClone(preset.zones).map((z) => clampZoneToHull(z, mission.hull));
     const { report, stormStress } = recompute(mission, zones, state.weather);
+
+    // Ensure starting baseline snapshot for this preset is ready for "Before vs. After" Compare Card
+    const presetSnapId = `snap-preset-${preset.id}`;
+    const baselineSnap: LayoutSnapshot = {
+      id: presetSnapId,
+      name: `${preset.name} (Baseline)`,
+      timestamp: Date.now(),
+      mission: structuredClone(mission),
+      zones: structuredClone(zones),
+      report,
+    };
+    const nextSnapshots = [
+      ...state.snapshots.filter((s) => s.id !== presetSnapId),
+      baselineSnap,
+    ];
+
     set({
       activePresetId: presetId,
       mission,
       zones,
       report,
       stormStress,
+      snapshots: nextSnapshots,
+      compareIds: [presetSnapId, LIVE_SNAPSHOT_ID],
       activeDeck: 0,
       selectedZoneId: null,
       highlightedZoneIds: [],
       walkPointA: null,
       walkPointB: null,
+      activeDrill: 'none',
+      breachedZoneId: null,
+      breachRect: null,
+      lightingMode: 'day',
       lastOptimization: null,
       lastRuleFix: null,
       past: pushHistory(state),
@@ -606,7 +823,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const state = get();
     const target = state.zones.find((z) => z.id === id);
     if (!target || target.locked) return;
-    const cat = ZONE_CATALOG[target.type] ?? ZONE_CATALOG.stowage;
+    const cat = getZoneEffectiveCatalog(target);
     const nextZone = clampZoneToHull(
       {
         ...target,
@@ -626,9 +843,20 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       return;
     }
     const zones = state.zones.map((z) => (z.id === id ? nextZone : z));
-    const { report, stormStress } = recompute(state.mission, zones, state.weather);
+    const nextBreach =
+      state.activeDrill === 'hull_breach'
+        ? buildBreachSealRect(state.mission, zones, state.activeDeck, state.breachedZoneId).rect
+        : state.breachRect;
+    const { report, stormStress } = recompute(
+      state.mission,
+      zones,
+      state.weather,
+      state.activeDrill,
+      nextBreach
+    );
     set({
       zones,
+      breachRect: nextBreach,
       report,
       stormStress,
       lastRuleFix: null,
@@ -724,12 +952,15 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const targetDeck = state.activeDeck;
     const pos = findOpenPlacement(state.mission, state.zones, targetDeck, src.width, src.height);
     const sameTypeCount = state.zones.filter((z) => z.type === src.type).length + 1;
-    const baseCat = ZONE_CATALOG[src.type] ?? ZONE_CATALOG.stowage;
+    const baseCat = getZoneEffectiveCatalog(src);
     const clone: ZoneNode = clampZoneToHull(
       {
         ...src,
         id: `${src.type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-        label: `${baseCat.label} #${sameTypeCount}`,
+        label:
+          src.type === 'custom'
+            ? `${src.label.replace(/\s*#\d+$/, '')} #${sameTypeCount}`
+            : `${baseCat.label} #${sameTypeCount}`,
         deck: targetDeck,
         x: pos.x,
         y: pos.y,
@@ -738,7 +969,13 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       state.mission.hull
     );
     const zones = [...state.zones, clone];
-    const { report, stormStress } = recompute(state.mission, zones, state.weather);
+    const { report, stormStress } = recompute(
+      state.mission,
+      zones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
     set({
       zones,
       report,
@@ -784,16 +1021,42 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     });
   },
 
-  selectZone: (id) => set({ selectedZoneId: id, highlightedZoneIds: id ? [id] : [] }),
+  selectZone: (id) => {
+    const state = get();
+    if (id && state.activeDrill === 'hull_breach') {
+      const sealed = buildBreachSealRect(state.mission, state.zones, state.activeDeck, id);
+      const { report, stormStress } = recompute(
+        state.mission,
+        state.zones,
+        state.weather,
+        'hull_breach',
+        sealed.rect
+      );
+      set({
+        selectedZoneId: id,
+        highlightedZoneIds: [id],
+        breachedZoneId: sealed.zoneId,
+        breachRect: sealed.rect,
+        report,
+        stormStress,
+        walkRouteTick: state.walkRouteTick + 1,
+      });
+      return;
+    }
+    set({ selectedZoneId: id, highlightedZoneIds: id ? [id] : [] });
+  },
 
-  highlightZones: (ids) => {
+  highlightZones: (ids, switchDeck = true) => {
     const state = get();
     if (ids.length > 0) {
-      const first = state.zones.find((z) => z.id === ids[0]);
+      const sameDeckMatch = state.zones.find(
+        (z) => ids.includes(z.id) && z.deck === state.activeDeck
+      );
+      const first = sameDeckMatch ?? state.zones.find((z) => z.id === ids[0]);
       set({
         highlightedZoneIds: ids,
-        selectedZoneId: ids[0],
-        activeDeck: first ? first.deck : state.activeDeck,
+        selectedZoneId: first?.id ?? ids[0],
+        activeDeck: switchDeck && first ? first.deck : state.activeDeck,
         focusPulseTick: state.focusPulseTick + 1,
         mobileDrawer: 'none',
       });
@@ -966,17 +1229,19 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     if (state.zones.length === 0) return;
     const previousZones = structuredClone(state.zones);
     const res = autoOptimizeLayout(state.mission, state.zones, 42);
-    const stormStress = evaluateStormShelterStress(
+    const { report: finalReport, stormStress } = recompute(
       state.mission,
       res.zones,
-      res.afterReport,
-      state.weather
+      state.weather,
+      state.activeDrill,
+      state.breachRect
     );
     const beforeViolations = res.beforeReport.criticalCount + res.beforeReport.warningCount;
     const afterViolations = res.afterReport.criticalCount + res.afterReport.warningCount;
     set({
       zones: res.zones,
-      report: res.afterReport,
+      activeDeck: Math.min(state.activeDeck, state.mission.hull.decks - 1),
+      report: finalReport,
       stormStress,
       highlightedZoneIds: [],
       selectedZoneId: null,
@@ -1005,9 +1270,16 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     if (!state.lastOptimization) return;
     const restored = structuredClone(state.lastOptimization.previousZones);
     const validIds = new Set(restored.map((z) => z.id));
-    const { report, stormStress } = recompute(state.mission, restored, state.weather);
+    const { report, stormStress } = recompute(
+      state.mission,
+      restored,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
     set({
       zones: restored,
+      activeDeck: Math.min(state.activeDeck, state.mission.hull.decks - 1),
       selectedZoneId:
         state.selectedZoneId && validIds.has(state.selectedZoneId) ? state.selectedZoneId : null,
       highlightedZoneIds: state.highlightedZoneIds.filter((id) => validIds.has(id)),
@@ -1031,11 +1303,20 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       violationId,
       state.activeDeck
     );
-    const { report, stormStress } = recompute(fix.mission, fix.zones, state.weather);
-    const nextDeck =
-      typeof fix.focusDeck === 'number'
-        ? Math.max(0, Math.min(fix.mission.hull.decks - 1, fix.focusDeck))
-        : Math.min(state.activeDeck, fix.mission.hull.decks - 1);
+    const { report, stormStress } = recompute(
+      fix.mission,
+      fix.zones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
+    const isAddedMissingZone =
+      targetViolation.affectedZoneIds.length === 0 &&
+      fix.affectedZoneIds.length > 0 &&
+      typeof fix.focusDeck === 'number';
+    const nextDeck = isAddedMissingZone
+      ? Math.max(0, Math.min(fix.mission.hull.decks - 1, fix.focusDeck!))
+      : Math.min(state.activeDeck, fix.mission.hull.decks - 1);
 
     set({
       mission: fix.mission,
@@ -1073,6 +1354,196 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   },
 
   dismissRuleFix: () => set({ lastRuleFix: null }),
+
+  startDrill: (scenario) => {
+    const state = get();
+    if (scenario === 'none') {
+      get().endDrill();
+      return;
+    }
+
+    if (scenario === 'hull_breach') {
+      const sealed = buildBreachSealRect(
+        state.mission,
+        state.zones,
+        state.activeDeck,
+        state.selectedZoneId
+      );
+      const { report, stormStress } = recompute(
+        state.mission,
+        state.zones,
+        state.weather,
+        'hull_breach',
+        sealed.rect
+      );
+      set({
+        activeView: 'studio',
+        activeDrill: 'hull_breach',
+        breachedZoneId: sealed.zoneId,
+        breachRect: sealed.rect,
+        showEgressOverlay: true,
+        showHazardOverlay: true,
+        lightingMode: 'emergency',
+        report,
+        stormStress,
+        walkRouteTick: state.walkRouteTick + 1,
+      });
+      return;
+    }
+
+    if (scenario === 'eclss_failure') {
+      const { report, stormStress } = recompute(
+        state.mission,
+        state.zones,
+        state.weather,
+        'eclss_failure',
+        null
+      );
+      set({
+        activeView: 'studio',
+        activeDrill: 'eclss_failure',
+        breachedZoneId: null,
+        breachRect: null,
+        showAirflowOverlay: true,
+        showHazardOverlay: true,
+        lightingMode: 'day',
+        report,
+        stormStress,
+      });
+      return;
+    }
+
+    if (scenario === 'solar_particle_event') {
+      const x10 = getStormPreset('extreme_x10');
+      const { report, stormStress } = recompute(
+        state.mission,
+        state.zones,
+        x10,
+        'solar_particle_event',
+        null
+      );
+      set({
+        activeView: 'studio',
+        activeDrill: 'solar_particle_event',
+        breachedZoneId: null,
+        breachRect: null,
+        weather: x10,
+        showEgressOverlay: true,
+        lightingMode: 'emergency',
+        report,
+        stormStress,
+      });
+    }
+  },
+
+  endDrill: () => {
+    const state = get();
+    const quietWeather =
+      state.activeDrill === 'solar_particle_event' ? getStormPreset('quiet_b') : state.weather;
+    const { report, stormStress } = recompute(state.mission, state.zones, quietWeather, 'none', null);
+    set({
+      activeDrill: 'none',
+      breachedZoneId: null,
+      breachRect: null,
+      weather: quietWeather,
+      lightingMode: 'day',
+      report,
+      stormStress,
+      walkRouteTick: state.walkRouteTick + 1,
+    });
+  },
+
+  setCrewScheduleOpen: (open) =>
+    set((s) => ({
+      crewScheduleOpen: open,
+      crewSchedulePlaying: open ? s.crewSchedulePlaying : false,
+    })),
+
+  setCrewScheduleHour: (hour) =>
+    set({ crewScheduleHour: ((hour % 24) + 24) % 24 }),
+
+  setCrewSchedulePlaying: (playing) => set({ crewSchedulePlaying: playing }),
+
+  setCustomModalOpen: (open) => set({ customModalOpen: open }),
+
+  createCustomModule: (input, placeNow = true) => {
+    const state = get();
+    const template: CustomZoneTemplate = {
+      id: `ctpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      label: input.label.trim().slice(0, 36) || 'Custom Payload Bay',
+      width: Math.max(1.0, Math.min(6.0, snapToGrid(input.width))),
+      height: Math.max(1.0, Math.min(5.0, snapToGrid(input.height))),
+      noiseEmitDba: Math.round(Math.max(20, Math.min(85, input.noiseEmitDba))),
+      illuminanceLux: Math.round(Math.max(25, Math.min(750, input.illuminanceLux))),
+      isWaterMassShield: Boolean(input.isWaterMassShield),
+      color: input.color || '#6366f1',
+    };
+    const customTemplates = [...state.customTemplates, template];
+    set({ customTemplates, customModalOpen: false });
+    if (placeNow) {
+      get().addCustomTemplateZone(template.id);
+    }
+    return template;
+  },
+
+  addCustomTemplateZone: (templateId, x, y) => {
+    const state = get();
+    const tpl = state.customTemplates.find((t) => t.id === templateId);
+    if (!tpl) return;
+    const pos =
+      typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)
+        ? { x: snapToGrid(x), y: snapToGrid(y) }
+        : findOpenPlacement(
+            state.mission,
+            state.zones,
+            state.activeDeck,
+            tpl.width,
+            tpl.height
+          );
+    const sameCount =
+      state.zones.filter(
+        (z) => z.type === 'custom' && z.label.startsWith(tpl.label)
+      ).length + 1;
+    const rawZone: ZoneNode = {
+      id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      type: 'custom',
+      label: sameCount > 1 ? `${tpl.label} #${sameCount}` : tpl.label,
+      deck: state.activeDeck,
+      x: pos.x,
+      y: pos.y,
+      width: tpl.width,
+      height: tpl.height,
+      zHeight: 2.2,
+      rotation: 0,
+      customSpec: {
+        color: tpl.color,
+        noiseEmitDba: tpl.noiseEmitDba,
+        illuminanceLux: tpl.illuminanceLux,
+        isWaterMassShield: tpl.isWaterMassShield,
+        shortLabel: tpl.label.slice(0, 8).toUpperCase(),
+      },
+    };
+    const newZone = clampZoneToHull(rawZone, state.mission.hull);
+    const zones = [...state.zones, newZone];
+    const { report, stormStress } = recompute(
+      state.mission,
+      zones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
+    set({
+      zones,
+      report,
+      stormStress,
+      selectedZoneId: newZone.id,
+      highlightedZoneIds: [newZone.id],
+      mobileDrawer: 'none',
+      lastRuleFix: null,
+      past: pushHistory(state),
+      future: [],
+    });
+  },
 
   saveSnapshot: (customName) => {
     const state = get();
@@ -1178,3 +1649,22 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     });
   },
 }));
+
+// Automatically persist live multi-deck workspace across 2D <-> 3D switches and page reloads
+useHabitatStore.subscribe((state, prevState) => {
+  if (
+    state.activePresetId !== prevState.activePresetId ||
+    state.mission !== prevState.mission ||
+    state.zones !== prevState.zones ||
+    state.activeDeck !== prevState.activeDeck ||
+    state.customTemplates !== prevState.customTemplates
+  ) {
+    persistWorkspace({
+      activePresetId: state.activePresetId,
+      mission: state.mission,
+      zones: state.zones,
+      activeDeck: state.activeDeck,
+      customTemplates: state.customTemplates,
+    });
+  }
+});
