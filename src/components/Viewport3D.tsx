@@ -29,6 +29,7 @@ import {
   isPointInsideHull,
 } from '../engine/hullMath';
 import { resolveActiveWalkRoute, useHabitatStore } from '../store/habitatStore';
+import { estimateBunkCapacity } from '../engine/ruleEngine';
 
 interface Viewport3DProps {
   missionOverride?: MissionConfig;
@@ -50,6 +51,7 @@ export interface CrewEyePoseEvent {
 }
 
 const FP_PIVOT_DIST = 0.15;
+const CUTAWAY_DIRECTION = new THREE.Vector3(0.66, 0.48, 1).normalize();
 
 function createCompositeWallTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -233,7 +235,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(
-    fullScreenWalk || pipMode ? 'first_person' : 'perspective'
+    readonly ? 'cutaway' : fullScreenWalk || pipMode ? 'first_person' : 'perspective'
   );
   const [webglError, setWebglError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
@@ -244,6 +246,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const refitCameraRef = useRef<(() => void) | null>(null);
   const dynamicGroupRef = useRef<THREE.Group | null>(null);
 
   const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
@@ -324,7 +327,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xdce5f0);
+    scene.background = new THREE.Color(readonly ? 0x182638 : 0xdce5f0);
     sceneRef.current = scene;
 
     // Realistic PBR specular reflections for brushed aluminum handrails & composite panels
@@ -455,6 +458,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
+        refitCameraRef.current?.();
       }
     });
     resizeObserver.observe(container);
@@ -593,7 +597,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         desiredEnvInt = 0.07;
         desiredLedInt = 2.4 * alertPulse;
       } else {
-        targetBg.setHex(isFP ? 0xdbe4ef : 0xe4ebf2);
+        targetBg.setHex(readonly ? 0x182638 : isFP ? 0xdbe4ef : 0xe4ebf2);
         targetAmbient.setHex(0xf8fafc);
         targetKey.setHex(0xfffbeb);
         targetLed.setHex(0xfff8e7);
@@ -718,16 +722,37 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const cz = depth / 2;
     const eyeY = getCrewEyeY();
 
-    const ax = activeRoute.pointA.x - cx;
-    const az = activeRoute.pointA.y - cz;
-
-    // Aim along the initial A* corridor segment toward Point B so view never points into a partition wall
-    let lookTargetPt = activeRoute.pointB;
-    if (activeRoute.points.length >= 2) {
-      const idxAhead = Math.min(activeRoute.points.length - 1, 6);
-      lookTargetPt = activeRoute.points[idxAhead];
+    let start = activeRoute.pointA;
+    let lookTargetPt = activeRoute.points[1] ?? activeRoute.pointB;
+    // Choose a clear opening view on the current deck. A→B playback still starts at A.
+    if (fullScreenWalk && !activeRoute.isCustom && store.activeDrill === 'none') {
+      const rooms = zones.filter((zone) => zone.deck === store.activeDeck);
+      const shaft = mission.hull.decks > 1 ? getVerticalTransferShaft(mission.hull) : null;
+      const clear = (x: number, y: number) =>
+        isPointInsideHull(x, y, mission.hull, 0.18) &&
+        (!shaft || Math.hypot(x - shaft.x, y - shaft.y) > shaft.radiusM + 0.22) &&
+        rooms.every((room) => x < room.x - 0.1 || x > room.x + room.width + 0.1 ||
+          y < room.y - 0.1 || y > room.y + room.height + 0.1);
+      let bestDistance = 0;
+      for (const fx of [0.15, 0.32, 0.5, 0.68, 0.85]) {
+        for (const fy of [0.18, 0.34, 0.5, 0.66, 0.82]) {
+          const x = width * fx;
+          const y = depth * fy;
+          if (!clear(x, y)) continue;
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            let distance = 0.25;
+            while (distance < 7 && clear(x + dx * distance, y + dy * distance)) distance += 0.25;
+            if (distance <= Math.max(1, bestDistance)) continue;
+            bestDistance = distance;
+            start = { x, y };
+            lookTargetPt = { x: x + dx, y: y + dy };
+          }
+        }
+      }
     }
 
+    const ax = start.x - cx;
+    const az = start.y - cz;
     const dir = new THREE.Vector3(lookTargetPt.x - cx - ax, 0, lookTargetPt.y - cz - az);
     if (dir.lengthSq() < 0.001) {
       dir.set(activeRoute.pointB.x - cx - ax, 0, activeRoute.pointB.y - cz - az);
@@ -767,6 +792,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const { width, depth, deckHeight } = getHullBounds(mission.hull);
     const totalH = mission.hull.decks * deckHeight;
     const span = Math.max(width, depth);
+    refitCameraRef.current = null;
 
     if (cameraPreset === 'first_person') {
       cam.fov = pipMode ? 65 : 62;
@@ -791,7 +817,31 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       if (cameraPreset === 'top') {
         cam.position.set(0, span * 1.38, 0.01);
       } else if (cameraPreset === 'cutaway') {
-        cam.position.set(0, span * 0.58, span * 0.88);
+        const right = new THREE.Vector3().crossVectors(cam.up, CUTAWAY_DIRECTION).normalize();
+        const up = new THREE.Vector3().crossVectors(CUTAWAY_DIRECTION, right);
+        const cylinderRadius = Math.max(depth / 2, totalH / 2 + 0.35);
+        const hasPlanarFootprint = mission.hull.footprintPreset && mission.hull.footprintPreset !== 'legacy_hull';
+        const halfHeight = hasPlanarFootprint ? totalH / 2 : cylinderRadius;
+        const halfDepth = hasPlanarFootprint ? depth / 2 : cylinderRadius;
+        refitCameraRef.current = () => {
+          const tanV = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
+          const tanH = tanV * cam.aspect;
+          let distance = 0;
+          for (const x of [-width / 2, width / 2]) {
+            for (const y of [-halfHeight, halfHeight]) {
+              for (const z of [-halfDepth, halfDepth]) {
+                const corner = new THREE.Vector3(x, y, z);
+                const clearance = Math.max(Math.abs(corner.dot(right)) / tanH, Math.abs(corner.dot(up)) / tanV);
+                distance = Math.max(distance, corner.dot(CUTAWAY_DIRECTION) + clearance * 1.13);
+              }
+            }
+          }
+          ctrl.target.set(0, totalH / 2, 0);
+          ctrl.maxDistance = Math.max(42, distance * 1.5);
+          cam.position.copy(ctrl.target).addScaledVector(CUTAWAY_DIRECTION, distance);
+          ctrl.update();
+        };
+        refitCameraRef.current();
       } else {
         cam.position.set(span * 0.68, span * 0.64, span * 0.82);
       }
@@ -803,6 +853,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     mission.hull.diameter,
     mission.hull.length,
     mission.hull.decks,
+    mission.hull.deckHeight,
+    mission.hull.footprintPreset,
     mission.hull.type,
     mission.gravity,
     store.activeDeck,
@@ -947,6 +999,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const totalHeight = hull.decks * deckHeight;
     const isFP = cameraPreset === 'first_person';
     const isTop = cameraPreset === 'top';
+    const openSection = !isFP && !isTop;
 
     const ringToShapeVec2 = (ring: Point2D[], wantCW: boolean): THREE.Vector2[] => {
       const pts = ring.map((p) => new THREE.Vector2(p.x - cx, p.y - cz));
@@ -1011,13 +1064,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     // 1. Matte-White Composite Hull Shell, Custom Extruded Walls & Structural Framing
     if (isPlanarCustom && resolvedFootprint.outer.length >= 3) {
-      const wallH = isFP
-        ? totalHeight
-        : isTop
-          ? 0.32
-          : cameraPreset === 'cutaway'
-            ? deckHeight * 0.45
-            : Math.min(totalHeight, Math.max(0.55, deckHeight * 0.65));
+      const wallH = isFP ? totalHeight : 0.24;
 
       const wallMat = new THREE.MeshStandardMaterial({
         color: hullMatSpec ? shellColorHex : 0xeef3f9,
@@ -1046,6 +1093,53 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const outerWallMesh = new THREE.Mesh(outerWallGeo, wallMat);
       outerWallMesh.position.set(0, wallH, 0);
       group.add(outerWallMesh);
+
+      if (openSection) {
+        // Open the camera-facing side and retain the opposite pressure skin and deck frames.
+        const skin = new THREE.MeshStandardMaterial({ color: shellColorHex, roughness: 0.52, metalness: 0.25 });
+        const frame = new THREE.MeshStandardMaterial({ color: 0x8499ae, roughness: 0.46, metalness: 0.45 });
+        const edge = new THREE.MeshStandardMaterial({ color: 0x47a5bd, roughness: 0.43, metalness: 0.35 });
+        for (let i = 0; i < outerPts.length; i++) {
+          const a = outerPts[i];
+          const b = outerPts[(i + 1) % outerPts.length];
+          const dx = b.x - a.x;
+          const dz = b.y - a.y;
+          const length = Math.hypot(dx, dz);
+          if (length < 0.025) continue;
+          const nx = dz / length;
+          const nz = -dx / length;
+          const rear = nx * CUTAWAY_DIRECTION.x + nz * CUTAWAY_DIRECTION.z < -0.12;
+          const thickness = Math.min(0.22, hull.wallThickness);
+          const x = (a.x + b.x) / 2 - nx * thickness / 2;
+          const z = (a.y + b.y) / 2 - nz * thickness / 2;
+          const angle = -Math.atan2(dz, dx);
+
+          if (rear) {
+            const panel = new THREE.Mesh(new THREE.BoxGeometry(length + 0.025, totalHeight, thickness), skin);
+            panel.position.set(x, totalHeight / 2, z);
+            panel.rotation.y = angle;
+            group.add(panel);
+          }
+
+          for (let deck = 0; deck <= hull.decks; deck++) {
+            if (deck === hull.decks && !rear) continue;
+            const band = new THREE.Mesh(new THREE.BoxGeometry(length + 0.025, 0.13, thickness + 0.05), rear ? frame : edge);
+            band.position.set(x, deck * deckHeight + (deck === 0 ? 0.1 : 0), z);
+            band.rotation.y = angle;
+            group.add(band);
+          }
+
+          if (rear && length > 1.4) {
+            const upright = new THREE.BoxGeometry(0.13, totalHeight, thickness + 0.075);
+            for (let offset = 1; offset < length; offset += 1.8) {
+              const rib = new THREE.Mesh(upright, frame);
+              rib.position.set(x + (offset / length - 0.5) * dx, totalHeight / 2, z + (offset / length - 0.5) * dz);
+              rib.rotation.y = angle;
+              group.add(rib);
+            }
+          }
+        }
+      }
 
       // Extrude walls framing any internal exclusion holes / courtyards
       resolvedFootprint.holes.forEach((rawHole, hIdx) => {
@@ -1387,9 +1481,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             : new THREE.BoxGeometry(floorSpanX, 0.08, floorSpanZ);
       }
 
-      const makeSemiTranslucent = !isFP && hull.decks > 1 && !isCurrentDeck;
+      const makeSemiTranslucent = !isFP && !readonly && hull.decks > 1 && !isCurrentDeck;
       const floorMat = new THREE.MeshStandardMaterial({
-        color: isCurrentDeck && hull.decks > 1 ? 0x29384c : 0x2e3a4d,
+        color: isCurrentDeck && hull.decks > 1 ? 0x899db2 : 0x798da3,
         map: sharedFloorTexRef.current,
         roughness: 0.58,
         metalness: 0.24,
@@ -1543,11 +1637,43 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                 : null;
             if (!innerPt) continue;
             const ledLen = Math.max(0.5, len - 0.55);
+            const isFarWall = (hullW / 2 - mx) * CUTAWAY_DIRECTION.x + (hullD / 2 - my) * CUTAWAY_DIRECTION.z > 0;
+            if (openSection && !isFarWall) continue;
             const ledBarGeo = new THREE.BoxGeometry(ledLen, 0.028, 0.055);
             const ledBar = new THREE.Mesh(ledBarGeo, ledMat);
             ledBar.position.set(innerPt.x - cx, yDeck + deckHeight - 0.07, innerPt.y - cz);
             ledBar.rotation.y = -Math.atan2(b.y - a.y, b.x - a.x);
             group.add(ledBar);
+            const railGeo = new THREE.CylinderGeometry(0.024, 0.024, ledLen, 10);
+            railGeo.rotateZ(Math.PI / 2);
+            const rail = new THREE.Mesh(railGeo, handrailPostMat);
+            rail.position.copy(ledBar.position);
+            rail.position.y -= 0.19;
+            rail.rotation.y = ledBar.rotation.y;
+            group.add(rail);
+
+            if (len >= 3.2) {
+              const radius = Math.min(0.39, deckHeight * 0.17);
+              const housing = new THREE.Group();
+              housing.position.set(innerPt.x - cx, yDeck + deckHeight * 0.62, innerPt.y - cz);
+              housing.rotation.y = Math.atan2(innerPt.x - mx, innerPt.y - my);
+              const recess = new THREE.Mesh(
+                new THREE.CircleGeometry(radius, 32),
+                new THREE.MeshBasicMaterial({ color: 0x225371 })
+              );
+              housing.add(recess);
+              const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.075, 12, 40), brushedMetalMat);
+              rim.position.z = 0.012;
+              housing.add(rim);
+              const boltGeo = new THREE.SphereGeometry(0.025, 8, 6);
+              for (let bolt = 0; bolt < 8; bolt++) {
+                const theta = bolt * Math.PI / 4;
+                const fastener = new THREE.Mesh(boltGeo, handrailPostMat);
+                fastener.position.set(radius * Math.cos(theta), radius * Math.sin(theta), 0.08);
+                housing.add(fastener);
+              }
+              group.add(housing);
+            }
           }
         } else {
           for (const sideZ of [-0.66, 0.66]) {
@@ -1626,8 +1752,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const cat = getZoneEffectiveCatalog(z);
       const yBase = z.deck * deckHeight;
       const fullH = Math.min(z.zHeight, deckHeight - 0.12);
-      // In Top/Orbit view, use 78% partition height with open ceiling so interior layout reads clearly
-      const wallH = isFP ? fullH : isTop ? fullH * 0.55 : fullH * 0.78;
+      const wallH = isFP ? fullH : isTop || cameraPreset === 'cutaway' ? fullH * 0.55 : fullH * 0.78;
       const wallT = 0.055;
 
       const isSelected = !readonly && store.selectedZoneId === z.id;
@@ -1758,6 +1883,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         );
         wallSign.rotation.y = centerX >= 0 ? -Math.PI / 2 : Math.PI / 2;
         bayGroup.add(wallSign);
+        if (isPlanarCustom) {
+          const radius = Math.min(doorW * 0.49, doorH * 0.43);
+          const collar = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.045, 10, 32), brushedMetalMat);
+          collar.rotation.y = Math.PI / 2;
+          collar.position.set(faceX, doorH / 2, 0);
+          bayGroup.add(collar);
+        }
       } else {
         const backWallGeo = new THREE.BoxGeometry(z.width, wallH, wallT);
         const backWall = new THREE.Mesh(backWallGeo, partitionMat);
@@ -1859,8 +1991,34 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         bayGroup.add(roofSign);
       }
 
-      // Realistic Interior Subsystem Props inside each bay
-      if (z.type === 'crew_quarters') {
+      // Cabin equipment remains inside the modeled zone and follows local gravity.
+      if (z.type === 'crew_quarters' && mission.gravity === '0g') {
+        const berthCount = Math.min(2, estimateBunkCapacity(z));
+        const berthHeight = Math.min(1.74, fullH - 0.1, wallH + 0.16);
+        const berthWidth = Math.min(0.64, (z.width - 0.2) / berthCount);
+        const bagMat = new THREE.MeshStandardMaterial({ color: 0x426484, roughness: 0.83 });
+        const frameGeo = new THREE.BoxGeometry(berthWidth, berthHeight, 0.17);
+        const bagRadius = berthWidth * 0.34;
+        const bagGeo = new THREE.CapsuleGeometry(bagRadius, Math.max(0.05, berthHeight - bagRadius * 2 - 0.11), 5, 12);
+        bagGeo.scale(1, 1, 0.27);
+        const restraintGeo = new THREE.BoxGeometry(berthWidth * 0.78, 0.035, 0.025);
+        const front = backZ > 0 ? -1 : 1;
+        for (let berth = 0; berth < berthCount; berth++) {
+          const x = (berth - (berthCount - 1) / 2) * (berthWidth + 0.08);
+          const frame = new THREE.Mesh(frameGeo, brushedMetalMat);
+          frame.position.set(x, berthHeight / 2 + 0.06, backZ + front * 0.14);
+          bayGroup.add(frame);
+          const bag = new THREE.Mesh(bagGeo, bagMat);
+          bag.position.copy(frame.position);
+          bag.position.z += front * 0.11;
+          bayGroup.add(bag);
+          for (const fraction of [0.36, 0.65]) {
+            const restraint = new THREE.Mesh(restraintGeo, trimMat);
+            restraint.position.set(x, berthHeight * fraction + 0.06, bag.position.z + front * 0.065);
+            bayGroup.add(restraint);
+          }
+        }
+      } else if (z.type === 'crew_quarters') {
         const bunkGeo = new THREE.BoxGeometry(
           Math.min(1.65, z.width - 0.35),
           0.32,
@@ -1870,6 +2028,25 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const bunk = new THREE.Mesh(bunkGeo, bunkMat);
         bunk.position.set(0, 0.38, backZ * 0.52);
         bayGroup.add(bunk);
+      } else if (z.type === 'galley' && mission.gravity === '0g') {
+        const rackW = Math.min(1.45, z.width - 0.15);
+        const rackH = Math.min(1.58, wallH + 0.08);
+        const front = backZ > 0 ? -1 : 1;
+        const rack = new THREE.Mesh(new THREE.BoxGeometry(rackW, rackH, 0.36), brushedMetalMat);
+        rack.position.set(0, rackH / 2 + 0.03, backZ + front * 0.24);
+        bayGroup.add(rack);
+        const panelMat = new THREE.MeshStandardMaterial({ color: 0x263b50, roughness: 0.55 });
+        const panelGeo = new THREE.BoxGeometry(rackW * 0.83, rackH * 0.2, 0.025);
+        const gripGeo = new THREE.BoxGeometry(rackW * 0.23, 0.034, 0.045);
+        for (const fraction of [0.19, 0.44, 0.72]) {
+          const panel = new THREE.Mesh(panelGeo, panelMat);
+          panel.position.set(0, rackH * fraction, rack.position.z + front * 0.19);
+          bayGroup.add(panel);
+          const grip = new THREE.Mesh(gripGeo, trimMat);
+          grip.position.copy(panel.position);
+          grip.position.z += front * 0.025;
+          bayGroup.add(grip);
+        }
       } else if (z.type === 'galley') {
         const tableTopGeo = new THREE.CylinderGeometry(
           Math.min(0.55, z.width * 0.28),

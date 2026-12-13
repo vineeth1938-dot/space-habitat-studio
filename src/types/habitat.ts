@@ -544,6 +544,7 @@ export interface StormStressResult {
 }
 
 export interface OptimizationSummary {
+  applied?: boolean;
   beforeScore: number;
   afterScore: number;
   beforeCritical: number;
@@ -559,5 +560,8 @@ export interface OptimizationSummary {
   afterEgressAssessed?: boolean;
   elapsedMs: number;
   iterations: number;
+  addedZonesCount?: number;
+  hullCapacityNotice?: string;
+  previousMission?: MissionConfig;
   previousZones: ZoneNode[];
 }

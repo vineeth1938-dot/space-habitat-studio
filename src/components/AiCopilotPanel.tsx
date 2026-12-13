@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { RotateCcw, Sparkles } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { ZONE_CATALOG } from '../data/zoneCatalog';
 import { RECORDED_SYNTHETIC_BENCHMARK } from '../data/engineeringReferences';
 import {
@@ -129,7 +131,25 @@ function ProposalPreview({ proposal, stale, onAccept, onReject }: {
 }
 
 export function AiCopilotPanel() {
-  const store = useHabitatStore();
+  const store = useHabitatStore(
+    useShallow((s) => ({
+      mission: s.mission,
+      zones: s.zones,
+      report: s.report,
+      activeDeck: s.activeDeck,
+      aiStatus: s.aiStatus,
+      lastRuleFix: s.lastRuleFix,
+      lastOptimization: s.lastOptimization,
+      highlightZones: s.highlightZones,
+      undoRuleFix: s.undoRuleFix,
+      acceptAiProposal: s.acceptAiProposal,
+      setRightPanelTab: s.setRightPanelTab,
+      refreshAiStatus: s.refreshAiStatus,
+      runAutoOptimize: s.runAutoOptimize,
+      revertOptimization: s.revertOptimization,
+      expandHullAndOptimize: s.expandHullAndOptimize,
+    }))
+  );
   const { mission, zones, report, activeDeck, aiStatus } = store;
   const isLiveReady = Boolean(aiStatus?.backendReachable && aiStatus.adaptionConfigured);
   const [mode, setMode] = useState<(typeof tools)[number]['key']>('optimize');
@@ -412,18 +432,61 @@ export function AiCopilotPanel() {
 
       {mode === 'optimize' && (
         <div className="space-y-2">
-          <label className="flex items-start gap-2">
-            <input type="checkbox" checked={includeResources} onChange={(event) => setIncludeResources(event.currentTarget.checked)} />
-            Include a life-support inventory proposal
-          </label>
-          <button type="button" disabled={busy || !!pending || !zones.length} className={primaryButton} onClick={() => void optimize(false)}>Preview local optimization</button>
+          <button
+            type="button"
+            disabled={busy || !!pending}
+            className={`${primaryButton} flex w-full cursor-pointer items-center justify-center gap-1.5`}
+            onClick={() => {
+              setNotice('');
+              store.runAutoOptimize();
+            }}
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Auto-Optimize now</span>
+          </button>
+          {store.lastOptimization && (
+            <div role="status" className="space-y-1 rounded-md border border-emerald-200 bg-emerald-50/85 p-2 text-emerald-950">
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span>
+                  Modeled layout score: {store.lastOptimization.beforeScore} → {store.lastOptimization.afterScore} / 100
+                </span>
+                <button
+                  type="button"
+                  onClick={store.revertOptimization}
+                  className="inline-flex cursor-pointer items-center gap-1 text-sky-800 underline"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Undo</span>
+                </button>
+              </div>
+              {store.lastOptimization.hullCapacityNotice && (
+                <div className="space-y-1 pt-1 text-amber-950">
+                  <p>{store.lastOptimization.hullCapacityNotice}</p>
+                  <button
+                    type="button"
+                    onClick={store.expandHullAndOptimize}
+                    className={`${quietButton} w-full cursor-pointer`}
+                  >
+                    Expand hull for {mission.crewSize} crew &amp; optimize
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="space-y-2 border-t border-slate-200 pt-2">
+            <label className="flex items-start gap-2">
+              <input type="checkbox" checked={includeResources} onChange={(event) => setIncludeResources(event.currentTarget.checked)} />
+              Include a life-support inventory proposal
+            </label>
+            <button type="button" disabled={busy || !!pending} className={`${quietButton} cursor-pointer`} onClick={() => void optimize(false)}>Preview local optimization</button>
+          </div>
           {isLiveReady && (
             <div className="space-y-2 border-t border-slate-200 pt-2">
               <label className="block">
                 AI optimization goal (optional)
                 <input className={field} value={goal} onChange={(event) => setGoal(event.currentTarget.value)} />
               </label>
-              <button type="button" className={quietButton} disabled={busy || !!pending || !zones.length}
+              <button type="button" className={`${quietButton} cursor-pointer`} disabled={busy || !!pending}
                 onClick={() => void optimize(true)}>Preview AI-assisted optimization</button>
             </div>
           )}

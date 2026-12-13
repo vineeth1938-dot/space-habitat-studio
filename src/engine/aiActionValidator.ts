@@ -1159,9 +1159,10 @@ export function buildHybridOptimizationProposal(
   const beforeReport = evaluateHabitat(mission, zones);
 
   const batch = validateActionBatch(mission, zones, proposedActions, activeDeck);
-  const baselineOpt = autoOptimizeLayout(mission, zones, 42);
+  const optOptions = { synthesizeMissingRequired: true, preferredDeck: activeDeck };
+  const baselineOpt = autoOptimizeLayout(mission, zones, 42, optOptions);
   const aiSeededOpt = batch.validatedActions.length > 0
-    ? autoOptimizeLayout(batch.finalMission, batch.finalZones, 42)
+    ? autoOptimizeLayout(batch.finalMission, batch.finalZones, 42, optOptions)
     : baselineOpt;
 
   const aiHardCheck = verifyAiHardConstraints(

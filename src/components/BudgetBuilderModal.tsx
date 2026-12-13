@@ -64,6 +64,8 @@ export const BudgetBuilderModal: React.FC = () => {
   const [reserveDays, setReserveDays] = useState<number>(5);
   const [selectedAltIdx, setSelectedAltIdx] = useState<number>(0);
 
+  const [applyFailure, setApplyFailure] = useState<{ option: BudgetDesignAlternative; message: string } | null>(null);
+
   const enteredBudget = Number(budgetInput);
   const validBudget = budgetInput !== '' && Number.isFinite(enteredBudget) && enteredBudget >= 0;
 
@@ -118,6 +120,10 @@ export const BudgetBuilderModal: React.FC = () => {
     reserveDays,
   ]);
 
+  useEffect(() => {
+    if (!budgetModalOpen) setApplyFailure(null);
+  }, [budgetModalOpen]);
+
   if (!budgetModalOpen || !result) return null;
 
   const activeAlt: BudgetDesignAlternative =
@@ -127,11 +133,12 @@ export const BudgetBuilderModal: React.FC = () => {
 
   const handleApply = () => {
     if (!validBudget || !result.feasibleWithinBudget || !activeAlt.withinBudget || sliderDraftM !== targetBudgetM) return;
-    applyBudgetDesign(
+    const applied = applyBudgetDesign(
       activeAlt.mission,
       activeAlt.zones,
-      `Budget $${cost.totalProgramCostM}M — ${activeAlt.title}`
+      `Budget design — ${activeAlt.title}`
     );
+    if (!applied.ok) setApplyFailure({ option: activeAlt, message: applied.error });
   };
 
   return (
@@ -500,10 +507,10 @@ export const BudgetBuilderModal: React.FC = () => {
                 <div className="min-w-0">
                   <div className="font-bold text-xs">
                     {result.feasibleWithinBudget
-                      ? `Complete Habitat Fits Budget ($${cost.totalProgramCostM}M ≤ $${targetBudgetM}M)`
+                      ? `Complete Habitat Fits Budget ($${cost.totalProgramCostM.toFixed(2)}M ≤ $${targetBudgetM.toFixed(2)}M)`
                       : result.minimumFeasibleBudgetM === null
                         ? 'No viable habitat found for the selected mission and materials'
-                        : `Minimum viable budget $${result.minimumFeasibleBudgetM}M (target $${targetBudgetM}M)`}
+                        : `Minimum viable budget $${result.minimumFeasibleBudgetM.toFixed(2)}M (target $${targetBudgetM.toFixed(2)}M)`}
                   </div>
                   <div className="text-[10.5px] opacity-90">
                     Screened {result.candidatesEvaluatedCount} material, hull, and life-support combinations.
@@ -511,7 +518,7 @@ export const BudgetBuilderModal: React.FC = () => {
                 </div>
               </div>
               <span className="font-mono-telemetry text-sm font-bold px-2.5 py-1 rounded-lg bg-white/90 border border-black/10 shrink-0">
-                ${cost.totalProgramCostM}M
+                ${cost.totalProgramCostM.toFixed(2)}M
               </span>
             </div>
 
@@ -532,7 +539,7 @@ export const BudgetBuilderModal: React.FC = () => {
                     {alt.badge}
                   </div>
                   <div className="text-[11px] font-mono-telemetry font-bold">
-                    ${alt.costBreakdown.totalProgramCostM}M • Layout {alt.report.score}/100
+                    ${alt.costBreakdown.totalProgramCostM.toFixed(2)}M • Layout {alt.report.score}/100
                   </div>
                 </button>
               ))}
@@ -642,6 +649,12 @@ export const BudgetBuilderModal: React.FC = () => {
           </div>
         </div>
 
+        {applyFailure?.option === activeAlt && (
+          <p role="alert" className="border-t border-rose-200 bg-rose-50 px-5 py-2 text-xs text-rose-900">
+            Design was not applied. {applyFailure.message}
+          </p>
+        )}
+
         {/* Footer */}
         <div className="px-5 py-3 bg-[var(--surface-elevated)]/85 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-[var(--text-secondary)]">
@@ -663,7 +676,7 @@ export const BudgetBuilderModal: React.FC = () => {
             >
               <Check className="w-3.5 h-3.5" />
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Apply Complete Habitat (${cost.totalProgramCostM}M)</span>
+              <span>Apply Complete Habitat (${cost.totalProgramCostM.toFixed(2)}M)</span>
             </button>
           </div>
         </div>

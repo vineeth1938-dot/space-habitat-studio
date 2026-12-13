@@ -1,4 +1,5 @@
-import React, { useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
   Download,
@@ -65,6 +66,78 @@ const FOOTPRINT_PRESET_OPTIONS: Array<{ id: FootprintPresetId; label: string }> 
   { id: 'custom_polygon', label: 'Custom Outline' },
 ];
 
+function SafeGeometryNumberInput({
+  id,
+  value,
+  min,
+  max,
+  step,
+  integer = false,
+  onCommit,
+}: {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  integer?: boolean;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (document.activeElement !== inputRef.current) {
+      setDraft(null);
+    }
+  }, [value]);
+
+  const flush = () => {
+    if (draft !== null && draft.trim() !== '') {
+      const parsed = Number(draft);
+      if (Number.isFinite(parsed)) {
+        const finalVal = integer ? Math.round(parsed) : Number(parsed.toFixed(2));
+        if (finalVal !== value) onCommit(finalVal);
+      }
+    }
+    setDraft(null);
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? value}
+      onChange={(e) => {
+        const raw = e.currentTarget.value;
+        setDraft(raw);
+        if (!raw.trim()) return;
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          const finalVal = integer ? Math.round(parsed) : Number(parsed.toFixed(2));
+          if (finalVal !== value) onCommit(finalVal);
+        }
+      }}
+      onBlur={flush}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          flush();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.stopPropagation();
+          setDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+      className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
+    />
+  );
+}
+
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false }) => {
   const {
     activePresetId,
@@ -72,7 +145,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     activeDeck,
     mission,
     zones,
-    report,
+    grossVolumeM3,
+    nhvM3,
     selectedZoneId,
     leftSidebarCollapsed,
     customTemplates,
@@ -86,11 +160,38 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
     addZone,
     addCustomTemplateZone,
     setCustomModalOpen,
-      clearAllZones,
+    clearAllZones,
     setMobileDrawer,
     exportWorkspaceJson,
     importWorkspaceJson,
-  } = useHabitatStore();
+  } = useHabitatStore(
+    useShallow((s) => ({
+      activePresetId: s.activePresetId,
+      loadPreset: s.loadPreset,
+      activeDeck: s.activeDeck,
+      mission: s.mission,
+      zones: s.zones,
+      grossVolumeM3: s.report.grossVolumeM3,
+      nhvM3: s.report.nhvM3,
+      selectedZoneId: s.selectedZoneId,
+      leftSidebarCollapsed: s.leftSidebarCollapsed,
+      customTemplates: s.customTemplates,
+      hullValidationError: s.hullValidationError,
+      pendingHullPreview: s.pendingHullPreview,
+      toggleLeftSidebar: s.toggleLeftSidebar,
+      updateMission: s.updateMission,
+      requestHullChange: s.requestHullChange,
+      clearHullValidationError: s.clearHullValidationError,
+      openOutlineEditor: s.openOutlineEditor,
+      addZone: s.addZone,
+      addCustomTemplateZone: s.addCustomTemplateZone,
+      setCustomModalOpen: s.setCustomModalOpen,
+      clearAllZones: s.clearAllZones,
+      setMobileDrawer: s.setMobileDrawer,
+      exportWorkspaceJson: s.exportWorkspaceJson,
+      importWorkspaceJson: s.importWorkspaceJson,
+    }))
+  );
 
   const [tab, setTab] = useState<LeftTab>('zones');
   const [previousTab, setPreviousTab] = useState<Exclude<LeftTab, 'resources'>>('zones');
@@ -321,7 +422,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
       <div className="flex justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
         <span>Gross volume</span>
-        <span className="font-semibold font-mono-telemetry">{report.grossVolumeM3} m³</span>
+        <span className="font-semibold font-mono-telemetry">{grossVolumeM3} m³</span>
       </div>
 
       <div className="flex-1 overflow-y-auto flex flex-col">
@@ -356,6 +457,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                       key={entry.type}
                       draggable
                       onDragStart={(e) => handleDragStart(e, entry.type)}
+                      onClick={() => addZone(entry.type)}
                       onMouseEnter={(e) => {
                         const rect = e.currentTarget.getBoundingClientRect();
                         setHoveredEntry({
@@ -365,7 +467,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                         });
                       }}
                       onMouseLeave={() => setHoveredEntry(null)}
-                      className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--surface-elevated)] transition-colors cursor-grab active:cursor-grabbing"
+                      className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--surface-elevated)] active:bg-sky-50 transition-colors cursor-pointer sm:cursor-grab sm:active:cursor-grabbing"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
@@ -385,10 +487,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                         )}
                         <button
                           type="button"
-                          onClick={() => addZone(entry.type)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addZone(entry.type);
+                          }}
                           title={`Add ${entry.label}`}
                           aria-label={`Add ${entry.label}`}
-                          className="w-6 h-6 rounded-md bg-white hover:bg-sky-50 text-[var(--text-secondary)] hover:text-sky-700 border border-[var(--border-subtle)] hover:border-sky-300 flex items-center justify-center transition-colors cursor-pointer"
+                          className="w-7 h-7 rounded-md bg-white hover:bg-sky-50 active:bg-sky-100 text-[var(--text-secondary)] hover:text-sky-700 border border-[var(--border-subtle)] hover:border-sky-300 flex items-center justify-center transition-colors cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -407,8 +512,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                       e.dataTransfer.setData('application/x-habitat-custom-tpl', tpl.id);
                       e.dataTransfer.effectAllowed = 'copy';
                     }}
+                    onClick={() => addCustomTemplateZone(tpl.id)}
                     title={`${tpl.width}×${tpl.height}m • ${tpl.illuminanceLux} lx • ${tpl.noiseEmitDba} dBA${tpl.isWaterMassShield ? ' • H₂O Shield' : ''}`}
-                    className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-sky-50/45 hover:bg-sky-50 transition-colors cursor-grab active:cursor-grabbing"
+                    className="group flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-sky-50/45 hover:bg-sky-50 active:bg-sky-100/70 transition-colors cursor-pointer sm:cursor-grab sm:active:cursor-grabbing"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
@@ -422,10 +528,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
 
                     <button
                       type="button"
-                      onClick={() => addCustomTemplateZone(tpl.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        addCustomTemplateZone(tpl.id);
+                      }}
                       title={`Add ${tpl.label}`}
                       aria-label={`Add ${tpl.label}`}
-                      className="w-6 h-6 rounded-md bg-white hover:bg-sky-50 text-[var(--text-secondary)] hover:text-sky-700 border border-[var(--border-subtle)] hover:border-sky-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                      className="w-7 h-7 rounded-md bg-white hover:bg-sky-50 active:bg-sky-100 text-[var(--text-secondary)] hover:text-sky-700 border border-[var(--border-subtle)] hover:border-sky-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -662,15 +771,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                       Width / X-Span
                     </label>
                     <div className="flex items-center gap-1">
-                      <input
+                      <SafeGeometryNumberInput
                         id="geom-length-m"
-                        type="number"
                         min={GEOMETRY_LIMITS.minSpanM}
                         max={GEOMETRY_LIMITS.maxSpanM}
                         step={0.25}
                         value={Number(mission.hull.length.toFixed(2))}
-                        onChange={(e) => applyHullPatch({ length: Number(e.target.value) })}
-                        className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
+                        onCommit={(v) => applyHullPatch({ length: v })}
                       />
                       <span className="text-[10px] text-[var(--text-muted)]">m</span>
                     </div>
@@ -695,18 +802,15 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                       {isSymmetricRadius ? 'Diameter' : 'Depth / Y-Span'}
                     </label>
                     <div className="flex items-center gap-1">
-                      <input
+                      <SafeGeometryNumberInput
                         id="geom-diameter-m"
-                        type="number"
                         min={GEOMETRY_LIMITS.minSpanM}
                         max={GEOMETRY_LIMITS.maxSpanM}
                         step={0.25}
                         value={Number(mission.hull.diameter.toFixed(2))}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          applyHullPatch(isSymmetricRadius ? { diameter: v, length: v } : { diameter: v });
-                        }}
-                        className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
+                        onCommit={(v) =>
+                          applyHullPatch(isSymmetricRadius ? { diameter: v, length: v } : { diameter: v })
+                        }
                       />
                       <span className="text-[10px] text-[var(--text-muted)]">m</span>
                     </div>
@@ -734,22 +838,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                     Corner Radius
                   </label>
                   <div className="flex items-center gap-1">
-                    <input
+                    <SafeGeometryNumberInput
                       id="geom-corner-r"
-                      type="number"
                       min={0.2}
                       max={10}
                       step={0.2}
                       value={mission.hull.shapeConfig?.cornerRadiusM ?? 1.2}
-                      onChange={(e) =>
+                      onCommit={(v) =>
                         applyHullPatch({
                           shapeConfig: {
                             ...mission.hull.shapeConfig,
-                            cornerRadiusM: Number(e.target.value),
+                            cornerRadiusM: v,
                           },
                         })
                       }
-                      className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
                     />
                     <span className="text-[10px] text-[var(--text-muted)]">m</span>
                   </div>
@@ -761,22 +863,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   <label htmlFor="geom-poly-sides" className="text-[var(--text-secondary)]">
                     Polygon Sides
                   </label>
-                  <input
+                  <SafeGeometryNumberInput
                     id="geom-poly-sides"
-                    type="number"
                     min={3}
                     max={16}
                     step={1}
+                    integer
                     value={mission.hull.shapeConfig?.polygonSides ?? 6}
-                    onChange={(e) =>
+                    onCommit={(v) =>
                       applyHullPatch({
                         shapeConfig: {
                           ...mission.hull.shapeConfig,
-                          polygonSides: Math.round(Number(e.target.value)),
+                          polygonSides: Math.round(v),
                         },
                       })
                     }
-                    className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
                   />
                 </div>
               )}
@@ -786,22 +887,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   <label htmlFor="geom-wing-ratio" className="text-[var(--text-secondary)]">
                     Wing Ratio
                   </label>
-                  <input
+                  <SafeGeometryNumberInput
                     id="geom-wing-ratio"
-                    type="number"
                     min={0.25}
                     max={0.75}
                     step={0.05}
                     value={mission.hull.shapeConfig?.wingRatio ?? 0.45}
-                    onChange={(e) =>
+                    onCommit={(v) =>
                       applyHullPatch({
                         shapeConfig: {
                           ...mission.hull.shapeConfig,
-                          wingRatio: Number(e.target.value),
+                          wingRatio: v,
                         },
                       })
                     }
-                    className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
                   />
                 </div>
               )}
@@ -812,15 +911,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   Wall Thickness
                 </label>
                 <div className="flex items-center gap-1">
-                  <input
+                  <SafeGeometryNumberInput
                     id="geom-wall-m"
-                    type="number"
                     min={GEOMETRY_LIMITS.minWallThicknessM}
                     max={GEOMETRY_LIMITS.maxWallThicknessM}
                     step={0.05}
                     value={Number(mission.hull.wallThickness.toFixed(2))}
-                    onChange={(e) => applyHullPatch({ wallThickness: Number(e.target.value) })}
-                    className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
+                    onCommit={(v) => applyHullPatch({ wallThickness: v })}
                   />
                   <span className="text-[10px] text-[var(--text-muted)]">m</span>
                 </div>
@@ -832,15 +929,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   Deck Height
                 </label>
                 <div className="flex items-center gap-1">
-                  <input
+                  <SafeGeometryNumberInput
                     id="geom-deck-h"
-                    type="number"
                     min={GEOMETRY_LIMITS.minDeckHeightM}
                     max={GEOMETRY_LIMITS.maxDeckHeightM}
                     step={0.1}
                     value={Number(bounds.deckHeight.toFixed(2))}
-                    onChange={(e) => applyHullPatch({ deckHeight: Number(e.target.value) })}
-                    className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
+                    onCommit={(v) => applyHullPatch({ deckHeight: v })}
                   />
                   <span className="text-[10px] text-[var(--text-muted)]">m</span>
                 </div>
@@ -851,15 +946,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
                   Habitat Height
                 </label>
                 <div className="flex items-center gap-1">
-                  <input
+                  <SafeGeometryNumberInput
                     id="geom-total-h"
-                    type="number"
                     min={GEOMETRY_LIMITS.minDeckHeightM * mission.hull.decks}
                     max={GEOMETRY_LIMITS.maxDeckHeightM * mission.hull.decks}
                     step={0.1}
                     value={Number(bounds.totalHeight.toFixed(2))}
-                    onChange={(e) => applyHullPatch({ totalHeight: Number(e.target.value) })}
-                    className="w-14 px-1 py-0.5 rounded border border-[var(--border-subtle)] bg-white text-right font-mono-telemetry text-[11px]"
+                    onCommit={(v) => applyHullPatch({ totalHeight: v })}
                   />
                   <span className="text-[10px] text-[var(--text-muted)]">m</span>
                 </div>
@@ -1007,7 +1100,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({ isMobileDrawer = false
               <div className="grid grid-cols-2 gap-1 font-mono-telemetry">
                 <div>Gross Area: {resolvedFootprint.grossFootprintAreaM2.toFixed(1)} m²</div>
                 <div>Usable Area: {resolvedFootprint.usableFootprintAreaM2.toFixed(1)} m²</div>
-                <div>NHV Total: {report.nhvM3.toFixed(1)} m³</div>
+                <div>NHV Total: {nhvM3.toFixed(1)} m³</div>
                 <div>Span: {bounds.width.toFixed(1)}×{bounds.depth.toFixed(1)}m</div>
               </div>
               <div className="text-[9.5px] text-[var(--text-muted)] leading-snug">

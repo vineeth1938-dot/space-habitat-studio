@@ -68,8 +68,20 @@ describe('End-to-End Studio Workflow & Interactive Judge Tour (Store Integration
     useHabitatStore.getState().runJudgeTourStep(1);
     expect(useHabitatStore.getState().report.score).toBeGreaterThan(initialScore);
 
+    useHabitatStore.getState().runJudgeTourStep(4);
+    expect(useHabitatStore.getState().viewportMode).toBe('3d');
+    useHabitatStore.getState().runJudgeTourStep(5);
+    expect(useHabitatStore.getState().viewportMode).toBe('split');
+    useHabitatStore.getState().runJudgeTourStep(6);
+    expect(useHabitatStore.getState().budgetModalOpen).toBe(true);
+    useHabitatStore.getState().runJudgeTourStep(7);
+    expect(useHabitatStore.getState().budgetModalOpen).toBe(false);
+    useHabitatStore.getState().runJudgeTourStep(8);
+    expect(useHabitatStore.getState().activeDrill).toBe('eclss_failure');
+
     useHabitatStore.getState().runJudgeTourStep(2);
     expect(useHabitatStore.getState().activeView).toBe('weather');
+    expect(useHabitatStore.getState().activeDrill).toBe('none');
     expect(useHabitatStore.getState().lightingMode).toBe('emergency');
 
     useHabitatStore.getState().runJudgeTourStep(3);

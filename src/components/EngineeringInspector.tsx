@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { PanelRightClose, PanelRightOpen, RotateCcw, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Maximize2, PanelRightClose, PanelRightOpen, RotateCcw, Sparkles, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { formatEgressTransition } from '../engine/egressSummary';
 import { groupLayoutChecks } from '../engine/layoutCheckGroups';
 import { RuleViolation } from '../types/habitat';
@@ -19,20 +20,61 @@ function CheckCount({ checks }: { checks: RuleViolation[] }) {
 }
 
 export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ isMobileDrawer = false }) => {
-  const store = useHabitatStore();
   const {
     mission,
-    zones,
     report,
     lastOptimization,
+    lastRuleFix,
+    rightSidebarCollapsed,
     rightPanelTab,
     setRightPanelTab,
+    toggleRightSidebar,
+    setMobileDrawer,
+    highlightZones,
+    applyRuleFix,
+    undoRuleFix,
     runAutoOptimize,
+    expandHullAndOptimize,
     revertOptimization,
     dismissOptimization,
-  } = store;
+  } = useHabitatStore(
+    useShallow((s) => ({
+      mission: s.mission,
+      report: s.report,
+      lastOptimization: s.lastOptimization,
+      lastRuleFix: s.lastRuleFix,
+      rightSidebarCollapsed: s.rightSidebarCollapsed,
+      rightPanelTab: s.rightPanelTab,
+      setRightPanelTab: s.setRightPanelTab,
+      toggleRightSidebar: s.toggleRightSidebar,
+      setMobileDrawer: s.setMobileDrawer,
+      highlightZones: s.highlightZones,
+      applyRuleFix: s.applyRuleFix,
+      undoRuleFix: s.undoRuleFix,
+      runAutoOptimize: s.runAutoOptimize,
+      expandHullAndOptimize: s.expandHullAndOptimize,
+      revertOptimization: s.revertOptimization,
+      dismissOptimization: s.dismissOptimization,
+    }))
+  );
+
   const [expandedRule, setExpandedRule] = useState<string | null>(null);
+  const [hasOpenedCopilot, setHasOpenedCopilot] = useState(rightPanelTab === 'copilot');
   const { primary, additional } = groupLayoutChecks(report);
+  const additionalHasCritical = additional.some((check) => check.severity === 'CRITICAL');
+  const [additionalOpen, setAdditionalOpen] = useState(additionalHasCritical);
+
+  useEffect(() => {
+    if (rightPanelTab === 'copilot') {
+      setHasOpenedCopilot(true);
+    }
+  }, [rightPanelTab]);
+
+  useEffect(() => {
+    if (additionalHasCritical) {
+      setAdditionalOpen(true);
+    }
+  }, [additionalHasCritical, mission.crewSize, mission.durationDays]);
 
   const egressTransition = lastOptimization
     ? formatEgressTransition(
@@ -71,6 +113,7 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
           }
         : lastOptimization &&
             (lastOptimization.afterScore > lastOptimization.beforeScore ||
+              (lastOptimization.addedZonesCount ?? 0) > 0 ||
               egressTransition?.tone === 'success')
           ? {
               box: 'border-emerald-200 bg-emerald-50/90',
@@ -95,8 +138,8 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
           : 'font-mono-telemetry text-[10px] text-slate-700';
 
   const showOnCanvas = (ids: string[]) => {
-    store.highlightZones(ids, true);
-    if (isMobileDrawer) store.setMobileDrawer('none');
+    highlightZones(ids, true);
+    if (isMobileDrawer) setMobileDrawer('none');
   };
 
   const renderCheck = (check: RuleViolation) => {
@@ -108,9 +151,9 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
           aria-expanded={expanded}
           onClick={() => {
             setExpandedRule(expanded ? null : check.id);
-            if (!expanded && check.affectedZoneIds.length) store.highlightZones(check.affectedZoneIds, true);
+            if (!expanded && check.affectedZoneIds.length) highlightZones(check.affectedZoneIds, true);
           }}
-          className="block w-full space-y-1 px-2 py-2 text-left text-xs hover:bg-sky-50 focus-visible:outline-sky-600"
+          className="block w-full space-y-1 px-2 py-2 text-left text-xs hover:bg-sky-50 focus-visible:outline-sky-600 cursor-pointer"
         >
           <span className="block font-medium">{check.title}</span>
           <span className={`block text-[11px] ${check.severity === 'CRITICAL' ? 'text-rose-800' : check.severity === 'WARNING' ? 'text-amber-800' : 'text-emerald-800'}`}>
@@ -128,13 +171,13 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
             {check.severity !== 'PASS' && (
               <>
                 <p><strong>Suggested improvement</strong> {check.recommendation}</p>
-                <button type="button" onClick={() => store.applyRuleFix(check.id)}
-                  className="rounded bg-sky-700 px-2 py-1.5 font-semibold text-white hover:bg-sky-800">Apply rule fix</button>
+                <button type="button" onClick={() => applyRuleFix(check.id)}
+                  className="rounded bg-sky-700 px-2 py-1.5 font-semibold text-white hover:bg-sky-800 cursor-pointer">Apply rule fix</button>
               </>
             )}
             {check.affectedZoneIds.length > 0 && (
               <button type="button" onClick={() => showOnCanvas(check.affectedZoneIds)}
-                className="block rounded px-1 py-1 font-semibold text-sky-800 hover:bg-sky-100">
+                className="block rounded px-1 py-1 font-semibold text-sky-800 hover:bg-sky-100 cursor-pointer">
                 Show affected zones
               </button>
             )}
@@ -144,10 +187,10 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
     );
   };
 
-  if (!isMobileDrawer && store.rightSidebarCollapsed) {
+  if (!isMobileDrawer && rightSidebarCollapsed) {
     return (
       <aside className="frosted-bar flex h-full w-10 shrink-0 flex-col items-center gap-2 border-l border-slate-200 pt-2">
-        <button type="button" aria-label="Expand layout checks" onClick={store.toggleRightSidebar} className="rounded p-1 hover:bg-sky-50">
+        <button type="button" aria-label="Expand layout checks" onClick={toggleRightSidebar} className="rounded p-1 hover:bg-sky-50 cursor-pointer">
           <PanelRightOpen className="h-4 w-4" />
         </button>
         <span
@@ -208,30 +251,31 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
             <div className="text-xl font-bold leading-tight font-mono-telemetry">{report.score}<span className="text-sm font-normal text-slate-600"> / 100</span></div>
           </div>
           <button type="button" aria-label={isMobileDrawer ? 'Close layout checks' : 'Collapse layout checks'}
-            onClick={isMobileDrawer ? () => store.setMobileDrawer('none') : store.toggleRightSidebar}
-            className="rounded p-1 text-slate-700 hover:bg-sky-50">
+            onClick={isMobileDrawer ? () => setMobileDrawer('none') : toggleRightSidebar}
+            className="rounded p-1 text-slate-700 hover:bg-sky-50 cursor-pointer">
             {isMobileDrawer ? <X className="h-4 w-4" /> : <PanelRightClose className="h-4 w-4" />}
           </button>
         </div>
         <CheckCount checks={report.violations} />
         <div role="group" aria-label="Assessment view" className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 text-xs">
           <button type="button" aria-pressed={rightPanelTab === 'audit'} onClick={() => setRightPanelTab('audit')}
-            className={`rounded-md px-1.5 py-1.5 ${rightPanelTab === 'audit' ? 'bg-white font-semibold shadow-xs' : 'hover:bg-white/60'}`}>Checks</button>
+            className={`rounded-md px-1.5 py-1.5 cursor-pointer ${rightPanelTab === 'audit' ? 'bg-white font-semibold shadow-xs' : 'hover:bg-white/60'}`}>Checks</button>
           <button type="button" aria-pressed={rightPanelTab === 'copilot'} onClick={() => setRightPanelTab('copilot')}
-            className={`rounded-md px-1.5 py-1.5 ${rightPanelTab === 'copilot' ? 'bg-sky-700 font-semibold text-white' : 'hover:bg-white/60'}`}>Improve layout</button>
+            className={`rounded-md px-1.5 py-1.5 cursor-pointer ${rightPanelTab === 'copilot' ? 'bg-sky-700 font-semibold text-white' : 'hover:bg-white/60'}`}>Improve layout</button>
         </div>
       </header>
 
-      <div className={rightPanelTab === 'copilot' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-        <AiCopilotPanel />
-      </div>
+      {hasOpenedCopilot && (
+        <div className={rightPanelTab === 'copilot' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+          <AiCopilotPanel />
+        </div>
+      )}
       {rightPanelTab === 'audit' && (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-3">
           <button
             type="button"
             onClick={runAutoOptimize}
-            disabled={zones.length === 0}
-            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-sky-700 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky-800 focus-visible:outline-sky-600 disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-sky-700 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-sky-800 active:bg-sky-900 focus-visible:outline-sky-600"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>Auto-Optimize</span>
@@ -240,12 +284,12 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
           {lastOptimization && egressTransition && (
             <div
               role="status"
-              className={`space-y-1 rounded-lg border p-2 text-[11px] ${summaryTone.box}`}
+              className={`space-y-1.5 rounded-lg border p-2 text-[11px] ${summaryTone.box}`}
             >
               <div className="flex items-center justify-between gap-1">
                 <span className={`font-semibold ${summaryTone.heading}`}>
-                  {lastOptimization.beforeScore === 100 && lastOptimization.afterScore === 100
-                    ? `Evaluated layout rules already 100/100 (${lastOptimization.elapsedMs}ms)`
+                  {lastOptimization.applied === false
+                    ? 'No better layout found within current constraints'
                     : `Optimized in ${lastOptimization.elapsedMs}ms`}
                 </span>
                 <button
@@ -262,15 +306,34 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
                 <span>
                   Modeled layout score: {lastOptimization.beforeScore} → <strong>{lastOptimization.afterScore}</strong> / 100
                 </span>
-                <span className="shrink-0">Fixed {lastOptimization.violationsFixed}</span>
+                <span className="shrink-0">
+                  {(lastOptimization.addedZonesCount ?? 0) > 0
+                    ? `+${lastOptimization.addedZonesCount} zone${lastOptimization.addedZonesCount === 1 ? '' : 's'} · Fixed ${lastOptimization.violationsFixed}`
+                    : `Fixed ${lastOptimization.violationsFixed}`}
+                </span>
               </div>
               <div className={egressLineClass}>
                 {egressTransition.label} ({lastOptimization.iterations} search iterations)
               </div>
 
+              {lastOptimization.hullCapacityNotice && (
+                <div className="space-y-1.5 rounded border border-amber-200 bg-white/80 p-1.5 text-[11px] text-amber-950">
+                  <p className="leading-snug">{lastOptimization.hullCapacityNotice}</p>
+                  <button
+                    type="button"
+                    onClick={expandHullAndOptimize}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-sky-800"
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                    <span>Expand hull for {mission.crewSize} crew &amp; optimize</span>
+                  </button>
+                </div>
+              )}
+
               <div className="flex items-center justify-between pt-0.5">
                 <button
                   type="button"
+                  disabled={lastOptimization.applied === false}
                   onClick={revertOptimization}
                   className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-sky-700 hover:text-sky-900"
                 >
@@ -286,10 +349,10 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
             </div>
           )}
 
-          {store.lastRuleFix && (
+          {lastRuleFix && (
             <div role="status" className="rounded-lg bg-amber-50 p-2 text-xs">
-              {store.lastRuleFix.actionTaken}
-              <button type="button" onClick={store.undoRuleFix} className="ml-2 font-semibold text-sky-900 underline">Undo fix</button>
+              {lastRuleFix.actionTaken}
+              <button type="button" onClick={undoRuleFix} className="ml-2 font-semibold text-sky-900 underline cursor-pointer">Undo fix</button>
             </div>
           )}
           {primary.map((group) => {
@@ -312,7 +375,13 @@ export const EngineeringInspector: React.FC<{ isMobileDrawer?: boolean }> = ({ i
               </details>
             );
           })}
-          <details className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
+          <details
+            open={additionalOpen}
+            onToggle={(event) => setAdditionalOpen(event.currentTarget.open)}
+            className={`overflow-hidden rounded-lg border bg-white ${
+              additionalHasCritical ? 'border-rose-300' : 'border-[var(--border-subtle)]'
+            }`}
+          >
             <summary className="cursor-pointer px-2 py-2 text-xs font-semibold focus-visible:outline-sky-600">
               Additional modeled checks
               <div className="mt-1 pl-3"><CheckCount checks={additional} /></div>

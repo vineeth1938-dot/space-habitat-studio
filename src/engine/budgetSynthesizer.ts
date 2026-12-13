@@ -134,8 +134,8 @@ function buildRequiredZoneSeed(
 ): ZoneNode[] {
   const { hull, crewSize, durationDays } = mission;
   const requiredTypes: ZoneType[] = [];
-  const bunks = Math.ceil(crewSize / 2);
-  for (let i = 0; i < bunks; i++) requiredTypes.push('crew_quarters');
+  const sleepRooms = Math.ceil(crewSize / 2);
+  for (let i = 0; i < sleepRooms; i++) requiredTypes.push('crew_quarters');
   const hygCount = Math.ceil(crewSize / 4);
   for (let i = 0; i < hygCount; i++) requiredTypes.push('hygiene');
   requiredTypes.push('airlock', 'storm_shelter', 'eclss', 'galley', 'storage');
@@ -164,19 +164,23 @@ function buildRequiredZoneSeed(
     const sameCountBefore = requiredTypes.slice(0, idx).filter((t) => t === type).length;
     const totalOfType = requiredTypes.filter((t) => t === type).length;
     const label = totalOfType > 1 ? `${cat.label} #${sameCountBefore + 1}` : cat.label;
+    // Two modeled bunks need at least 3.7 m². Keep the default size for a single bunk.
+    const height = type === 'crew_quarters' && (sameCountBefore + 1) * 2 <= crewSize
+      ? 2.0
+      : cat.defaultHeight;
 
     let slot: { x: number; y: number } | null = findNonOverlappingSlot(
       hull,
       placed,
       preferredDeck,
       cat.defaultWidth,
-      cat.defaultHeight
+      height
     );
     let assignedDeck = preferredDeck;
 
     if (!slot && decks > 1) {
       for (let d = 0; d < decks; d++) {
-        slot = findNonOverlappingSlot(hull, placed, d, cat.defaultWidth, cat.defaultHeight);
+        slot = findNonOverlappingSlot(hull, placed, d, cat.defaultWidth, height);
         if (slot) {
           assignedDeck = d;
           break;
@@ -193,7 +197,7 @@ function buildRequiredZoneSeed(
         x: slot ? slot.x : 1.0,
         y: slot ? slot.y : 1.0,
         width: cat.defaultWidth,
-        height: cat.defaultHeight,
+        height,
         zHeight: Math.min(cat.defaultZHeight, (hull.deckHeight ?? 2.5) - 0.15),
         rotation: 0,
       },

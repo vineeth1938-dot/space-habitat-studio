@@ -57,6 +57,7 @@ type InteractionState =
   | {
       mode: 'pan';
       pointerId: number;
+      pointerType: string;
       startX: number;
       startY: number;
       origPanX: number;
@@ -66,6 +67,7 @@ type InteractionState =
   | {
       mode: 'move';
       pointerId: number;
+      pointerType: string;
       zoneId: string;
       startClientX: number;
       startClientY: number;
@@ -422,13 +424,14 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
   useEffect(() => {
     if (!hasActiveInteraction || readonly) return;
 
-    const onWindowPointerMove = (e: PointerEvent) => {
+    const updatePointerPreview = (e: PointerEvent) => {
       const active = interactionRef.current;
       if (!active || e.pointerId !== active.pointerId) return;
 
       if (active.mode === 'pan') {
         const slop = Math.hypot(e.clientX - active.startX, e.clientY - active.startY);
-        if (!active.dragged && slop < 5) return;
+        const minPanSlop = active.pointerType === 'touch' ? 9 : 5;
+        if (!active.dragged && slop < minPanSlop) return;
         const scale = getSvgScale(zoomRef.current);
         const dx = (e.clientX - active.startX) * scale;
         const dy = (e.clientY - active.startY) * scale;
@@ -449,7 +452,8 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
           e.clientX - active.startClientX,
           e.clientY - active.startClientY
         );
-        if (!active.recorded && slop < 3) return;
+        const minMoveSlop = active.pointerType === 'touch' ? 8 : 3;
+        if (!active.recorded && slop < minMoveSlop) return;
         const pt = clientToMeters(e.clientX, e.clientY);
         const st = useHabitatStore.getState();
         const target = st.zones.find((z) => z.id === active.zoneId);
@@ -531,9 +535,31 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
       }
     };
 
+    let frame: number | null = null;
+    let pendingPointer: PointerEvent | null = null;
+    const flushPointer = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      const pointer = pendingPointer;
+      pendingPointer = null;
+      if (pointer) updatePointerPreview(pointer);
+    };
+    const onWindowPointerMove = (event: PointerEvent) => {
+      if (event.pointerId !== interactionRef.current?.pointerId) return;
+      pendingPointer = event;
+      if (frame === null) frame = requestAnimationFrame(flushPointer);
+    };
+
     const stopInteraction = (e?: PointerEvent) => {
       const active = interactionRef.current;
       if (e && active && e.pointerId !== active.pointerId) return;
+
+      if (e?.type === 'pointerup') {
+        flushPointer();
+      } else {
+        pendingPointer = null;
+        flushPointer();
+      }
 
       // Commit lightweight 60fps drag/resize preview once on pointerup (triggers A* & 3D rebuild once)
       const pendingPreview = dragPreviewRef.current;
@@ -595,6 +621,8 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     };
 
     const onWindowBlur = () => {
+      pendingPointer = null;
+      flushPointer();
       dragPreviewRef.current = null;
       setDragPreview(null);
       vertexDragPreviewRef.current = null;
@@ -609,6 +637,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     window.addEventListener('blur', onWindowBlur);
 
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', stopInteraction);
       window.removeEventListener('pointercancel', stopInteraction);
@@ -651,6 +680,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     const next: InteractionState = {
       mode: 'pan',
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       startX: e.clientX,
       startY: e.clientY,
       origPanX: pan.x,
@@ -682,6 +712,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
     const next: InteractionState = {
       mode: 'move',
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       zoneId: z.id,
       startClientX: e.clientX,
       startClientY: e.clientY,
@@ -790,29 +821,40 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
 
   const activeRoute = useMemo(
     () =>
-      resolveActiveWalkRoute(
-        mission,
-        zones,
-        report,
-        activeDeck,
-        readonly ? null : store.walkPointA,
-        readonly ? null : store.walkPointB,
-        sealedRects
-      ),
-    [mission, zones, report, activeDeck, readonly, store.walkPointA, store.walkPointB, sealedRects]
+      readonly || compact
+        ? {
+            isCustom: false,
+            pointA: { x: 0, y: 0 },
+            pointB: { x: 0, y: 0 },
+            reachable: true,
+            points: [],
+            distanceM: 0,
+          }
+        : resolveActiveWalkRoute(
+            mission,
+            zones,
+            report,
+            activeDeck,
+            store.walkPointA,
+            store.walkPointB,
+            sealedRects
+          ),
+    [mission, zones, report, activeDeck, readonly, compact, store.walkPointA, store.walkPointB, sealedRects]
   );
 
   const scheduleFrame = useMemo(
     () =>
-      evaluateCrewScheduleAtHour(
-        hull,
-        zones,
-        report,
-        store.crewScheduleHour,
-        activeDeck,
-        sealedRects
-      ),
-    [hull, zones, report, store.crewScheduleHour, activeDeck, sealedRects]
+      !readonly && !compact && store.crewScheduleOpen
+        ? evaluateCrewScheduleAtHour(
+            hull,
+            zones,
+            report,
+            store.crewScheduleHour,
+            activeDeck,
+            sealedRects
+          )
+        : null,
+    [readonly, compact, store.crewScheduleOpen, hull, zones, report, store.crewScheduleHour, activeDeck, sealedRects]
   );
 
   const viewBox = `${(vbWidth - vbWidth / zoom) / 2 - pan.x} ${(vbHeight - vbHeight / zoom) / 2 - pan.y} ${vbWidth / zoom} ${vbHeight / zoom}`;
@@ -1456,17 +1498,17 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
                 )}
               </g>
 
-              {/* Subtle SE Resize Handle */}
+              {/* Subtle SE Resize Handle (24x24 touch-friendly hit target) */}
               {!readonly && !z.locked && (
                 <g
                   className="cursor-nwse-resize"
                   onPointerDown={(e) => handleResizePointerDown(e, z)}
                 >
                   <rect
-                    x={xPx + wPx - 16}
-                    y={yPx + hPx - 16}
-                    width="16"
-                    height="16"
+                    x={xPx + wPx - 22}
+                    y={yPx + hPx - 22}
+                    width="24"
+                    height="24"
                     fill="transparent"
                   />
                   <rect
@@ -1717,7 +1759,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
         )}
 
         {/* 24-Hour Crew Day-in-the-Life Animated Avatars & A* Transit Trails */}
-        {!readonly && !compact && store.crewScheduleOpen && (
+        {!readonly && !compact && store.crewScheduleOpen && scheduleFrame && (
           <g pointerEvents="none">
             {scheduleFrame.avatars
               .filter((av) => av.deck === activeDeck)
@@ -2488,7 +2530,7 @@ export const Floorplan2D: React.FC<Floorplan2DProps> = ({
 
       {!compact && !readonly && (
         <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2">
-          <CrewScheduleBar frame={scheduleFrame} />
+          {scheduleFrame && <CrewScheduleBar frame={scheduleFrame} />}
 
           {/* Floating "Reset A/B • Default Egress" Chip when Custom Walkthrough Points are Active */}
           {activeRoute.isCustom && !store.crewScheduleOpen && (

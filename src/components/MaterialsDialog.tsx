@@ -1,18 +1,27 @@
 import { useEffect, useRef } from 'react';
 import { Coins, X } from 'lucide-react';
 import {
+  DEFAULT_MATERIALS_CONFIG,
   getCompatibleHullMaterials,
   getCompatibleShieldingMaterials,
   INTERIOR_MATERIALS,
   LAUNCH_PROVIDERS,
 } from '../data/materialCatalog';
-import { HullMaterialId, InteriorMaterialId, LaunchProviderId, ShieldingMaterialId } from '../types/habitat';
+import { HabitatMaterialsConfig, HullMaterialId, InteriorMaterialId, LaunchProviderId, ShieldingMaterialId } from '../types/habitat';
 import { useHabitatStore } from '../store/habitatStore';
 import { keepDialogFocus } from './StudioModal';
 
 export function MaterialsDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const { mission, report, updateMaterials, setBudgetModalOpen } = useHabitatStore();
+  const { costBreakdown } = report;
+  const selections = mission.materials ?? {
+    ...DEFAULT_MATERIALS_CONFIG,
+    launchProvider: 'heritage_expendable',
+  };
+  const applySelections = (patch: Partial<HabitatMaterialsConfig> = {}) => {
+    updateMaterials({ ...selections, ...patch });
+  };
   useEffect(() => {
     const dialog = dialogRef.current;
     dialog?.showModal();
@@ -31,13 +40,22 @@ export function MaterialsDialog({ onClose }: { onClose: () => void }) {
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1">
             <Coins className="w-3.5 h-3.5 text-emerald-700" />
-            Materials &amp; Launch
+            {costBreakdown.configured ? 'Estimated program cost' : 'Launch-only estimate'}
           </span>
           <span className="font-mono-telemetry text-[10.5px] font-bold text-emerald-800">
-            ${report.costBreakdown.totalProgramCostM}M
+            ${costBreakdown.totalProgramCostM.toFixed(2)}M
           </span>
         </div>
 
+        {!costBreakdown.configured && (
+          <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-2 text-slate-700">
+            <p>The selections below are suggested defaults. Apply them to estimate structure, interiors, shielding and life support.</p>
+            <button type="button" onClick={() => applySelections()}
+              className="min-h-8 rounded-md bg-sky-700 px-2.5 font-semibold text-white hover:bg-sky-800">
+              Apply default materials
+            </button>
+          </div>
+        )}
         <div className="space-y-1.5 text-[10.5px]">
           <div>
             <label htmlFor="mat-hull-select" className="block text-[10px] text-[var(--text-muted)]">
@@ -45,9 +63,9 @@ export function MaterialsDialog({ onClose }: { onClose: () => void }) {
             </label>
             <select
               id="mat-hull-select"
-              value={mission.materials?.hullMaterial ?? 'al_li_2195'}
+              value={selections.hullMaterial}
               onChange={(e) =>
-                updateMaterials({ hullMaterial: e.target.value as HullMaterialId })
+                applySelections({ hullMaterial: e.target.value as HullMaterialId })
               }
               className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
             >
@@ -65,9 +83,9 @@ export function MaterialsDialog({ onClose }: { onClose: () => void }) {
             </label>
             <select
               id="mat-int-select"
-              value={mission.materials?.interiorMaterial ?? 'nomex_honeycomb'}
+              value={selections.interiorMaterial}
               onChange={(e) =>
-                updateMaterials({ interiorMaterial: e.target.value as InteriorMaterialId })
+                applySelections({ interiorMaterial: e.target.value as InteriorMaterialId })
               }
               className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
             >
@@ -85,9 +103,9 @@ export function MaterialsDialog({ onClose }: { onClose: () => void }) {
             </label>
             <select
               id="mat-shield-select"
-              value={mission.materials?.shieldingMaterial ?? 'hdpe_polyethylene'}
+              value={selections.shieldingMaterial}
               onChange={(e) =>
-                updateMaterials({ shieldingMaterial: e.target.value as ShieldingMaterialId })
+                applySelections({ shieldingMaterial: e.target.value as ShieldingMaterialId })
               }
               className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
             >
@@ -105,9 +123,9 @@ export function MaterialsDialog({ onClose }: { onClose: () => void }) {
             </label>
             <select
               id="mat-launch-select"
-              value={mission.materials?.launchProvider ?? 'heritage_expendable'}
+              value={selections.launchProvider}
               onChange={(e) =>
-                updateMaterials({ launchProvider: e.target.value as LaunchProviderId })
+                applySelections({ launchProvider: e.target.value as LaunchProviderId })
               }
               className="w-full px-1.5 py-1 rounded border border-[var(--border-subtle)] bg-white"
             >
@@ -141,14 +159,14 @@ export function MaterialsDialog({ onClose }: { onClose: () => void }) {
         <details className="rounded-lg border border-slate-200 px-2 py-1.5">
           <summary className="cursor-pointer font-semibold">Bill of materials</summary>
           <dl className="mt-2 space-y-1 text-xs">
-            {report.costBreakdown.items.map((item) => (
+            {costBreakdown.items.map((item) => (
               <div key={item.id} className="flex justify-between gap-2">
                 <dt>{item.label}</dt>
-                <dd className="whitespace-nowrap font-mono-telemetry">{item.costM.toFixed(2)} M USD</dd>
+                <dd className="whitespace-nowrap font-mono-telemetry">{costBreakdown.configured || item.category === 'launch' ? `${item.costM.toFixed(2)} M USD` : 'Not estimated'}</dd>
               </div>
             ))}
           </dl>
-          <p className="mt-2 text-slate-600">{report.costBreakdown.basisNotice}</p>
+          <p className="mt-2 text-slate-600">{costBreakdown.basisNotice}</p>
         </details>
 
         <button

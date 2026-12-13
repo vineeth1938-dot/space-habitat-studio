@@ -405,20 +405,20 @@ export const CompareView: React.FC = () => {
             type="button"
             onClick={() => downloadJudgeComparisonPng(leftSnap, rightSnap)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shadow-xs transition-colors"
-            title="Download High-DPI Judge Summary Scorecard (PNG)"
+            title="Download full comparison report (PNG)"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download Judge Summary (PNG)</span>
+            <span>Full report (PNG)</span>
           </button>
 
           <button
             type="button"
             onClick={() => printJudgeComparisonPdf(leftSnap, rightSnap)}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-medium cursor-pointer transition-colors"
-            title="Print or Save Judge Summary as PDF"
+            title="Print or save the full comparison report as PDF"
           >
             <FileText className="w-3.5 h-3.5 text-sky-700" />
-            <span>PDF</span>
+            <span>Full report (PDF)</span>
           </button>
         </div>
       </div>

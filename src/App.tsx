@@ -13,6 +13,7 @@ import { BudgetBuilderModal } from './components/BudgetBuilderModal';
 import { CustomModuleModal } from './components/CustomModuleModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { keepDialogFocus } from './components/StudioModal';
+import { useShallow } from 'zustand/react/shallow';
 import { useHabitatStore } from './store/habitatStore';
 
 function WorkspaceDrawer({ side, onClose }: { side: 'left' | 'right'; onClose: () => void }) {
@@ -50,11 +51,21 @@ export const App: React.FC = () => {
     activeView,
     viewportMode,
     mobileDrawer,
-    report,
+    score,
     setMobileDrawer,
     fetchLiveWeather,
     refreshAiStatus,
-  } = useHabitatStore();
+  } = useHabitatStore(
+    useShallow((s) => ({
+      activeView: s.activeView,
+      viewportMode: s.viewportMode,
+      mobileDrawer: s.mobileDrawer,
+      score: s.report.score,
+      setMobileDrawer: s.setMobileDrawer,
+      fetchLiveWeather: s.fetchLiveWeather,
+      refreshAiStatus: s.refreshAiStatus,
+    }))
+  );
 
   useEffect(() => {
     void fetchLiveWeather();
@@ -118,7 +129,7 @@ export const App: React.FC = () => {
     <ErrorBoundary panelName="Space Habitat Studio">
       <div className="h-dvh w-screen flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)] overflow-hidden">
         <TopBar />
-        {!isFullScreen3DWalk && <JudgeTourBanner />}
+        <JudgeTourBanner />
 
         {isFullScreen3DWalk && (
           <main className="flex-1 w-full h-full min-h-0 relative">
@@ -158,12 +169,12 @@ export const App: React.FC = () => {
 
                 <button
                   type="button"
-                  aria-label={`Checks, modeled layout score ${report.score} of 100`}
+                  aria-label={`Checks, modeled layout score ${score} of 100`}
                   onClick={() => setMobileDrawer('right')}
                   className="pointer-events-auto frosted-pill rounded-full px-2.5 py-1 inline-flex items-center gap-1 text-[11px] font-mono-telemetry font-semibold text-[var(--text-primary)] cursor-pointer"
                 >
                   <ShieldAlert className="w-3 h-3 text-amber-600" />
-                  <span>Checks {report.score}/100</span>
+                  <span>Checks {score}/100</span>
                 </button>
               </div>
 

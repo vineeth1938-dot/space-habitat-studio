@@ -4,13 +4,34 @@ import { getCompatibleHullMaterials, HULL_MATERIALS } from '../../data/materialC
 import { verifyAiHardConstraints } from '../aiActionValidator';
 import { synthesizeHabitatForBudget } from '../budgetSynthesizer';
 import { computeHullMetrics, sanitizeMissionConfig } from '../hullMath';
-import { evaluateHabitat } from '../ruleEngine';
+import { estimateBunkCapacity, evaluateHabitat } from '../ruleEngine';
 import { evaluateStormShelterStress, getStormPreset } from '../../services/noaaSpaceWeather';
 import { useHabitatStore } from '../../store/habitatStore';
 
 describe('Budget & Materials Full-Habitat Synthesizer', () => {
   beforeEach(() => {
     useHabitatStore.getState().loadPreset('cramped-faulty-baseline');
+  });
+
+  it.each([2, 4])('seats %i modeled bunks within the demo budget before Auto-Optimize', (crewSize) => {
+    const { recommended } = synthesizeHabitatForBudget({
+      targetBudgetM: 350,
+      crewSize,
+      durationDays: 180,
+      gravity: '0g',
+      launchProvider: 'super_heavy_reusable',
+      priority: 'balanced',
+      reserveDays: 5,
+    });
+    const sleepBays = (zones: typeof recommended.zones) => zones.filter((zone) => zone.type === 'crew_quarters');
+    expect(sleepBays(recommended.zones)).toHaveLength(crewSize / 2);
+    expect(sleepBays(recommended.zones).map(estimateBunkCapacity)).toEqual(Array(crewSize / 2).fill(2));
+    expect(useHabitatStore.getState().applyBudgetDesign(recommended.mission, recommended.zones).ok).toBe(true);
+    useHabitatStore.getState().runJudgeTourStep(1);
+    const { zones, report } = useHabitatStore.getState();
+    expect(sleepBays(zones)).toHaveLength(crewSize / 2);
+    expect(report.costBreakdown.withinBudget).toBe(true);
+    expect(report.violations.some((violation) => violation.category === 'ACOUSTIC' && violation.severity !== 'PASS')).toBe(false);
   });
 
   it('synthesizes a complete feasible habitat within budget with materials, resources, valid geometry, and zero overlaps', () => {
@@ -144,14 +165,29 @@ describe('Budget & Materials Full-Habitat Synthesizer', () => {
       footprintPreference: 'l_shape',
     });
 
-    useHabitatStore
-      .getState()
-      .applyBudgetDesign(synth.recommended.mission, synth.recommended.zones, 'Budget Mars L-Shape');
+    const store = useHabitatStore.getState();
+    store.setBudgetModalOpen(true);
+    const before = useHabitatStore.getState();
+    const rejected = before.applyBudgetDesign({
+      ...synth.recommended.mission,
+      materials: { ...synth.recommended.mission.materials!, targetBudgetM: 1 },
+    }, synth.recommended.zones);
+    expect(rejected).toMatchObject({ ok: false, error: expect.stringContaining('budget cap') });
+    expect(useHabitatStore.getState()).toBe(before);
+
+    expect(before.applyBudgetDesign(
+      synth.recommended.mission, synth.recommended.zones, 'Budget Mars L-Shape'
+    )).toEqual({ ok: true });
     const st = useHabitatStore.getState();
     expect(st.mission.materials).toBeDefined();
     expect(st.mission.resources?.configured).toBe(true);
     expect(st.mission.hull.footprintPreset).toBe('l_shape');
-    expect(st.report.costBreakdown.configured).toBe(true);
+    expect(st.report.costBreakdown).toMatchObject({
+      configured: true,
+      targetBudgetM: 350,
+      withinBudget: true,
+      totalProgramCostM: synth.recommended.costBreakdown.totalProgramCostM,
+    });
     expect(st.budgetModalOpen).toBe(false);
 
     useHabitatStore.getState().undo();

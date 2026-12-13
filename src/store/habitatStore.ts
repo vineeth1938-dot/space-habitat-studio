@@ -68,6 +68,8 @@ import {
 } from '../services/noaaSpaceWeather';
 
 export type ActiveView = 'studio' | 'compare' | 'weather';
+export type JudgeTourStep = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
 export type ViewportMode = '2d' | '3d' | 'split';
 export type MobileDrawer = 'none' | 'left' | 'right';
 export const LIVE_SNAPSHOT_ID = '__live__';
@@ -242,7 +244,7 @@ export interface HabitatState {
   lightingMode: LightingMode;
 
   judgeTourActive: boolean;
-  judgeTourStep: 0 | 1 | 2 | 3;
+  judgeTourStep: JudgeTourStep;
   auditModalOpen: boolean;
 
   // Interactive "What-If" Failure Simulator
@@ -310,7 +312,7 @@ export interface HabitatState {
   setBudgetModalOpen: (open: boolean) => void;
   updateMaterials: (partial: Partial<HabitatMaterialsConfig>) => void;
   clearMaterialsConfig: () => void;
-  applyBudgetDesign: (mission: MissionConfig, zones: ZoneNode[], snapshotLabel?: string) => void;
+  applyBudgetDesign: (mission: MissionConfig, zones: ZoneNode[], snapshotLabel?: string) => { ok: true } | { ok: false; error: string };
   exportWorkspaceJson: () => string;
   importWorkspaceJson: (jsonText: string) => { ok: boolean; error?: string };
   addZone: (type: ZoneType, x?: number, y?: number) => void;
@@ -347,12 +349,13 @@ export interface HabitatState {
   toggleAirflowOverlay: () => void;
   toggleOrientationCues: () => void;
   setLightingMode: (mode: LightingMode) => void;
-  setJudgeTour: (active: boolean, step?: 0 | 1 | 2 | 3) => void;
-  runJudgeTourStep: (step: 0 | 1 | 2 | 3) => void;
+  setJudgeTour: (active: boolean, step?: JudgeTourStep) => void;
+  runJudgeTourStep: (step: JudgeTourStep) => void;
   setAuditModalOpen: (open: boolean) => void;
   undo: () => void;
   redo: () => void;
   runAutoOptimize: () => void;
+  expandHullAndOptimize: () => void;
   revertOptimization: () => void;
   dismissOptimization: () => void;
   applyRuleFix: (violationId: string) => void;
@@ -549,7 +552,12 @@ function loadPersistedWorkspace(): PersistedWorkspaceState | null {
   }
 }
 
-function persistWorkspace(ws: PersistedWorkspaceState) {
+let pendingWorkspaceSave: PersistedWorkspaceState | null = null;
+let workspaceSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let lastMissionHistoryTs = 0;
+
+function flushWorkspaceSaveNow(ws: PersistedWorkspaceState | null) {
+  if (!ws) return;
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     window.localStorage.setItem(
@@ -559,6 +567,36 @@ function persistWorkspace(ws: PersistedWorkspaceState) {
   } catch {
     // Ignore storage quota or private-mode errors cleanly
   }
+}
+
+function persistWorkspace(ws: PersistedWorkspaceState) {
+  pendingWorkspaceSave = ws;
+  if (typeof window === 'undefined') return;
+  if (workspaceSaveTimer !== null) {
+    clearTimeout(workspaceSaveTimer);
+  }
+  workspaceSaveTimer = setTimeout(() => {
+    workspaceSaveTimer = null;
+    const next = pendingWorkspaceSave;
+    pendingWorkspaceSave = null;
+    flushWorkspaceSaveNow(next);
+  }, 80);
+}
+
+if (typeof window !== 'undefined') {
+  const flushOnUnload = () => {
+    if (workspaceSaveTimer !== null) {
+      clearTimeout(workspaceSaveTimer);
+      workspaceSaveTimer = null;
+    }
+    if (pendingWorkspaceSave) {
+      const next = pendingWorkspaceSave;
+      pendingWorkspaceSave = null;
+      flushWorkspaceSaveNow(next);
+    }
+  };
+  window.addEventListener('pagehide', flushOnUnload);
+  window.addEventListener('beforeunload', flushOnUnload);
 }
 
 const restoredWorkspace = loadPersistedWorkspace();
@@ -802,6 +840,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   stormStress: bootStormStress,
 
   loadPreset: (presetId) => {
+    lastMissionHistoryTs = 0;
     const preset = HABITAT_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     const state = get();
@@ -851,12 +890,35 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   updateMission: (partial) => {
     const state = get();
     const mission = sanitizeMissionConfig({ ...state.mission, ...partial });
-    const { report, stormStress } = recompute(mission, state.zones, state.weather);
+    if (
+      mission.crewSize === state.mission.crewSize &&
+      mission.durationDays === state.mission.durationDays &&
+      mission.gravity === state.mission.gravity &&
+      mission.name === state.mission.name &&
+      !('resources' in partial) &&
+      !('materials' in partial)
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const coalesceHistory =
+      state.past.length > 0 &&
+      state.future.length === 0 &&
+      now - lastMissionHistoryTs < 350;
+    lastMissionHistoryTs = now;
+    const { report, stormStress } = recompute(
+      mission,
+      state.zones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
     set({
       mission,
       report,
       stormStress,
-      past: pushHistory(state),
+      lastOptimization: null,
+      past: coalesceHistory ? state.past : pushHistory(state),
       future: [],
     });
   },
@@ -1387,10 +1449,16 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const mission = sanitizeMissionConfig(structuredClone(rawMission));
     const zones = structuredClone(rawZones).map((z) => clampZoneToHull(z, mission.hull));
     const { report, stormStress } = recompute(mission, zones, state.weather);
-    if (report.costBreakdown.withinBudget !== true ||
-        report.resources.status !== 'adequate' ||
-        !report.geometryValid || report.nhvPerCrewM3 < report.requiredNhvPerCrewM3 ||
-        report.violations.some((v) => v.id === 'geom-overlap' || v.id === 'geom-oob')) return;
+    if (report.costBreakdown.withinBudget !== true) {
+      return { ok: false, error: 'The final layout could not be verified within the budget cap. Review the target or choose another option.' };
+    }
+    if (report.resources.status !== 'adequate') {
+      return { ok: false, error: 'The final layout did not meet the modeled resource requirements. Choose another design or review the mission inputs.' };
+    }
+    if (!report.geometryValid || report.nhvPerCrewM3 < report.requiredNhvPerCrewM3 ||
+        report.violations.some((v) => v.id === 'geom-overlap' || v.id === 'geom-oob')) {
+      return { ok: false, error: 'The final layout failed its geometry or usable volume checks. Choose another design or adjust the habitat shape.' };
+    }
     const beforeSnap: LayoutSnapshot = {
       schemaVersion: 2,
       id: `snap-${Date.now().toString(36)}-pre-budget`,
@@ -1424,11 +1492,16 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
       pendingHullPreview: null,
       hullValidationError: null,
       outlineEditor: { ...DEFAULT_OUTLINE_EDITOR_STATE },
+      activeView: 'studio',
+      viewportMode: '2d',
+      lastOptimization: null,
+      lastRuleFix: null,
       budgetModalOpen: false,
       mobileDrawer: 'none',
       past: pushHistory(state),
       future: [],
     });
+    return { ok: true };
   },
 
   addResupplyEvent: (ev) => {
@@ -1802,9 +1875,26 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const target = state.zones.find((z) => z.id === id);
     if (!target || target.locked) return;
     const zones = state.zones.filter((z) => z.id !== id);
-    const { report, stormStress } = recompute(state.mission, zones, state.weather);
+    const nextBreach =
+      state.activeDrill === 'hull_breach'
+        ? buildBreachSealRect(
+            state.mission,
+            zones,
+            state.activeDeck,
+            state.breachedZoneId === id ? null : state.breachedZoneId
+          )
+        : { zoneId: state.breachedZoneId, rect: state.breachRect };
+    const { report, stormStress } = recompute(
+      state.mission,
+      zones,
+      state.weather,
+      state.activeDrill,
+      nextBreach.rect
+    );
     set({
       zones,
+      breachedZoneId: nextBreach.zoneId,
+      breachRect: nextBreach.rect,
       report,
       stormStress,
       selectedZoneId: state.selectedZoneId === id ? null : state.selectedZoneId,
@@ -1817,9 +1907,25 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   clearAllZones: () => {
     const state = get();
     if (state.zones.length === 0) return;
-    const { report, stormStress } = recompute(state.mission, [], state.weather);
+    const nextBreach =
+      state.activeDrill === 'hull_breach'
+        ? buildBreachSealRect(state.mission, [], state.activeDeck, null)
+        : { zoneId: null, rect: null };
+    const { report, stormStress } = recompute(
+      state.mission,
+      [],
+      state.weather,
+      state.activeDrill,
+      nextBreach.rect
+    );
     set({
       zones: [],
+      breachedZoneId: nextBreach.zoneId,
+      breachRect: nextBreach.rect,
+      walkPointA: null,
+      walkPointB: null,
+      lastOptimization: null,
+      lastRuleFix: null,
       report,
       stormStress,
       selectedZoneId: null,
@@ -1849,6 +1955,12 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
         stormStress,
         walkRouteTick: state.walkRouteTick + 1,
       });
+      return;
+    }
+    const alreadySameHighlight = id
+      ? state.highlightedZoneIds.length === 1 && state.highlightedZoneIds[0] === id
+      : state.highlightedZoneIds.length === 0;
+    if (state.selectedZoneId === id && alreadySameHighlight) {
       return;
     }
     set({ selectedZoneId: id, highlightedZoneIds: id ? [id] : [] });
@@ -1940,6 +2052,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   setLightingMode: (mode) => set({ lightingMode: mode }),
 
   setJudgeTour: (active, step = 0) => {
+    if (!active && get().judgeTourActive && get().judgeTourStep === 8) get().endDrill();
     set({ judgeTourActive: active, judgeTourStep: step });
     if (active) {
       get().runJudgeTourStep(step);
@@ -1948,13 +2061,20 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   runJudgeTourStep: (step) => {
     const state = get();
+    if (state.judgeTourStep === 8 && step !== 8 && state.activeDrill === 'eclss_failure') state.endDrill();
+    set({ judgeTourStep: step, budgetModalOpen: step === 6, mobileDrawer: 'none' });
+    if (step >= 4) {
+      state.setViewportMode(step === 4 ? '3d' : step === 5 ? 'split' : '2d');
+      if (step === 8) state.startDrill('eclss_failure');
+      return;
+    }
     if (step === 0) {
       state.loadPreset('cramped-faulty-baseline');
       const fresh = get();
       const firstCrit = fresh.report.violations.find((v) => v.severity === 'CRITICAL');
       set({
         activeView: 'studio',
-        judgeTourStep: 0,
+        viewportMode: '2d',
         lightingMode: 'day',
         showHazardOverlay: true,
         showEgressOverlay: true,
@@ -1963,18 +2083,20 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
         selectedZoneId: firstCrit?.affectedZoneIds[0] ?? null,
       });
     } else if (step === 1) {
-      set({ activeView: 'studio', judgeTourStep: 1 });
+      state.setViewportMode('2d');
       get().runAutoOptimize();
     } else if (step === 2) {
       get().selectWeatherPreset('extreme_x10');
-      set({ activeView: 'weather', judgeTourStep: 2 });
+      set({ activeView: 'weather' });
     } else if (step === 3) {
       const cur = get();
-      const baseId = cur.snapshots[0]?.id ?? seedSnapshotA.id;
+      const snapshots = cur.snapshots.some((snapshot) => snapshot.id === seedSnapshotA.id)
+        ? cur.snapshots
+        : [seedSnapshotA, ...cur.snapshots];
       set({
         activeView: 'compare',
-        judgeTourStep: 3,
-        compareIds: [baseId, LIVE_SNAPSHOT_ID],
+        snapshots,
+        compareIds: [seedSnapshotA.id, LIVE_SNAPSHOT_ID],
       });
     }
   },
@@ -1982,6 +2104,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   setAuditModalOpen: (open) => set({ auditModalOpen: open }),
 
   undo: () => {
+    lastMissionHistoryTs = 0;
     const state = get();
     if (state.past.length === 0) return;
     const prev = state.past[state.past.length - 1];
@@ -2008,6 +2131,7 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   },
 
   redo: () => {
+    lastMissionHistoryTs = 0;
     const state = get();
     if (state.future.length === 0) return;
     const next = state.future[0];
@@ -2033,10 +2157,14 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   },
 
   runAutoOptimize: () => {
+    lastMissionHistoryTs = 0;
     const state = get();
-    if (state.zones.length === 0) return;
     const previousZones = structuredClone(state.zones);
-    const res = autoOptimizeLayout(state.mission, state.zones, 42);
+    const res = autoOptimizeLayout(state.mission, state.zones, 42, {
+      synthesizeMissingRequired: true,
+      preferredDeck: state.activeDeck,
+    });
+    const applied = JSON.stringify(state.zones) !== JSON.stringify(res.zones);
     const { report: finalReport, stormStress } = recompute(
       state.mission,
       res.zones,
@@ -2050,17 +2178,27 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
     const afterEgress = egressEndpointFromReport(afterRep.egress);
     const beforeViolations = res.beforeReport.criticalCount + res.beforeReport.warningCount;
     const afterViolations = res.afterReport.criticalCount + res.afterReport.warningCount;
+    const hasHullCapIssue = afterRep.violations.some(
+      (v) =>
+        v.severity !== 'PASS' &&
+        (v.id === 'nhv-critical' || v.id === 'nhv-warning' || v.id === 'support-bunks')
+    );
+    const hullCapacityNotice = hasHullCapIssue
+      ? `Current hull volume (${afterRep.nhvPerCrewM3} m³/crew) or deck area is tight for ${state.mission.crewSize} crew.`
+      : undefined;
+
     set({
-      zones: res.zones,
+      zones: applied ? res.zones : state.zones,
       activeDeck: Math.min(state.activeDeck, state.mission.hull.decks - 1),
       report: finalReport,
       stormStress,
       highlightedZoneIds: [],
       selectedZoneId: null,
-      past: pushHistory(state),
-      future: [],
+      past: applied ? pushHistory(state) : state.past,
+      future: applied ? [] : state.future,
       lastRuleFix: null,
       lastOptimization: {
+        applied,
         beforeScore: res.beforeReport.score,
         afterScore: res.afterReport.score,
         beforeCritical: res.beforeReport.criticalCount,
@@ -2076,26 +2214,139 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
         afterEgressAssessed: Boolean(afterEgress.assessed),
         elapsedMs: res.elapsedMs,
         iterations: res.iterations,
+        addedZonesCount: res.addedZonesCount,
+        hullCapacityNotice,
+        previousZones,
+      },
+    });
+  },
+
+  expandHullAndOptimize: () => {
+    lastMissionHistoryTs = 0;
+    const state = get();
+    const previousMission = structuredClone(state.mission);
+    const previousZones = structuredClone(state.zones);
+    const beforeRep = state.report;
+    const beforeEgress = egressEndpointFromReport(beforeRep.egress);
+    const beforeViolations = beforeRep.criticalCount + beforeRep.warningCount;
+
+    let candidateMission = structuredClone(state.mission);
+    const cap = candidateMission.materials?.targetBudgetM;
+    const preset = candidateMission.hull.footprintPreset ?? 'legacy_hull';
+
+    for (let step = 0; step < 6; step++) {
+      const testOpt = autoOptimizeLayout(candidateMission, state.zones, 42, {
+        synthesizeMissingRequired: true,
+        preferredDeck: state.activeDeck,
+      });
+      const stillTight =
+        testOpt.afterReport.criticalCount > 0 ||
+        testOpt.afterReport.violations.some(
+          (v) =>
+            v.severity !== 'PASS' &&
+            (v.id === 'nhv-critical' || v.id === 'nhv-warning' || v.id === 'support-bunks')
+        );
+      if (!stillTight) break;
+
+      let nextHull: HullGeometry;
+      if (candidateMission.hull.decks < 3) {
+        nextHull = mergeHullPatch(candidateMission.hull, {
+          decks: candidateMission.hull.decks + 1,
+        });
+      } else if (
+        preset === 'circle' ||
+        preset === 'regular_polygon' ||
+        (preset === 'legacy_hull' && candidateMission.hull.type === 'surface_dome')
+      ) {
+        const nextD = Math.min(24, Number((candidateMission.hull.diameter + 1.5).toFixed(2)));
+        nextHull = mergeHullPatch(candidateMission.hull, { diameter: nextD, length: nextD });
+      } else {
+        nextHull = mergeHullPatch(candidateMission.hull, {
+          length: Math.min(28, Number((candidateMission.hull.length + 2.0).toFixed(2))),
+          diameter: Math.min(18, Number((candidateMission.hull.diameter + 0.8).toFixed(2))),
+        });
+      }
+
+      const check = validateHullEditInput(nextHull);
+      if (!check.valid) break;
+      const nextMission = sanitizeMissionConfig({ ...candidateMission, hull: check.hull });
+      if (cap !== undefined) {
+        const probeRep = evaluateHabitat(nextMission, state.zones);
+        if (probeRep.costBreakdown.withinBudget === false) break;
+      }
+      candidateMission = nextMission;
+    }
+
+    const res = autoOptimizeLayout(candidateMission, state.zones, 42, {
+      synthesizeMissingRequired: true,
+      preferredDeck: state.activeDeck,
+    });
+    const { report: finalReport, stormStress } = recompute(
+      candidateMission,
+      res.zones,
+      state.weather,
+      state.activeDrill,
+      state.breachRect
+    );
+    const afterEgress = egressEndpointFromReport(finalReport.egress);
+    const afterViolations = finalReport.criticalCount + finalReport.warningCount;
+
+    set({
+      mission: candidateMission,
+      zones: res.zones,
+      activeDeck: Math.min(state.activeDeck, candidateMission.hull.decks - 1),
+      pendingHullPreview: null,
+      hullValidationError: null,
+      report: finalReport,
+      stormStress,
+      highlightedZoneIds: [],
+      selectedZoneId: null,
+      past: pushHistory(state),
+      future: [],
+      lastRuleFix: null,
+      lastOptimization: {
+        beforeScore: beforeRep.score,
+        afterScore: finalReport.score,
+        beforeCritical: beforeRep.criticalCount,
+        afterCritical: finalReport.criticalCount,
+        beforeWarning: beforeRep.warningCount,
+        afterWarning: finalReport.warningCount,
+        violationsFixed: Math.max(0, beforeViolations - afterViolations),
+        beforeWorstEgressM: beforeRep.egress.worstCaseDistanceM,
+        afterWorstEgressM: finalReport.egress.worstCaseDistanceM,
+        beforeEgressReachable: beforeEgress.reachable,
+        afterEgressReachable: afterEgress.reachable,
+        beforeEgressAssessed: Boolean(beforeEgress.assessed),
+        afterEgressAssessed: Boolean(afterEgress.assessed),
+        elapsedMs: res.elapsedMs,
+        iterations: res.iterations,
+        addedZonesCount: res.addedZonesCount,
+        previousMission,
         previousZones,
       },
     });
   },
 
   revertOptimization: () => {
+    lastMissionHistoryTs = 0;
     const state = get();
-    if (!state.lastOptimization) return;
+    if (!state.lastOptimization || state.lastOptimization.applied === false) return;
+    const restoredMission = state.lastOptimization.previousMission
+      ? sanitizeMissionConfig(structuredClone(state.lastOptimization.previousMission))
+      : state.mission;
     const restored = structuredClone(state.lastOptimization.previousZones);
     const validIds = new Set(restored.map((z) => z.id));
     const { report, stormStress } = recompute(
-      state.mission,
+      restoredMission,
       restored,
       state.weather,
       state.activeDrill,
       state.breachRect
     );
     set({
+      mission: restoredMission,
       zones: restored,
-      activeDeck: Math.min(state.activeDeck, state.mission.hull.decks - 1),
+      activeDeck: Math.min(state.activeDeck, restoredMission.hull.decks - 1),
       selectedZoneId:
         state.selectedZoneId && validIds.has(state.selectedZoneId) ? state.selectedZoneId : null,
       highlightedZoneIds: state.highlightedZoneIds.filter((id) => validIds.has(id)),
@@ -2430,21 +2681,25 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
 
   fetchLiveWeather: async () => {
     set({ weatherLoading: true });
-    const telemetry = await fetchNoaaSpaceWeather();
-    const state = get();
-    const stormStress = evaluateStormShelterStress(
-      state.mission,
-      state.zones,
-      state.report,
-      telemetry
-    );
-    const isSevere = telemetry.protonFluxPfu >= 100 || telemetry.xrayClass.startsWith('X');
-    set({
-      weather: telemetry,
-      weatherLoading: false,
-      stormStress,
-      ...(isSevere ? { lightingMode: 'emergency' as const } : {}),
-    });
+    try {
+      const telemetry = await fetchNoaaSpaceWeather();
+      const state = get();
+      const stormStress = evaluateStormShelterStress(
+        state.mission,
+        state.zones,
+        state.report,
+        telemetry
+      );
+      const isSevere = telemetry.protonFluxPfu >= 100 || telemetry.xrayClass.startsWith('X');
+      set({
+        weather: telemetry,
+        weatherLoading: false,
+        stormStress,
+        ...(isSevere ? { lightingMode: 'emergency' as const } : {}),
+      });
+    } catch {
+      set({ weatherLoading: false });
+    }
   },
 
   selectWeatherPreset: (presetId) => {
@@ -2468,8 +2723,12 @@ export const useHabitatStore = create<HabitatState>((set, get) => ({
   setRightPanelTab: (tab) => set({ rightPanelTab: tab }),
 
   refreshAiStatus: async () => {
-    const aiStatus = await fetchAiStatus();
-    set({ aiStatus });
+    try {
+      const aiStatus = await fetchAiStatus();
+      set({ aiStatus });
+    } catch {
+      // Keep existing or null AI status cleanly when offline
+    }
   },
 
   applyValidatedAiAction: (validated) => {

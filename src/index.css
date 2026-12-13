@@ -37,6 +37,20 @@
     outline-offset: 2px;
   }
 
+  /* Eliminate 300ms mobile/touch double-tap disambiguation lag across all controls */
+  button,
+  summary,
+  input,
+  select,
+  textarea,
+  label,
+  a,
+  [role="button"],
+  [role="tab"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   /* Precision Studio Frosted Silver range sliders */
   input[type="range"].cad-slider {
     -webkit-appearance: none;
